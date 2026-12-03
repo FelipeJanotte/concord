@@ -3,7 +3,7 @@
   "services": {
     "web": {
       "root": ".",
-      "framework": null,
+      "framework": "vite",
       "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
       "buildCommand": "npx electron-vite build",
       "outputDirectory": "out/renderer"

@@ -103,6 +103,8 @@ describe('vercel.json (site + servidor na Vercel)', () => {
   const viteConfig = read('electron.vite.config.ts')
 
   it('o site gera o renderer e publica out/renderer (onde o electron-vite põe a página)', () => {
+    // dentro de `services` o framework precisa ser texto (null reprova o schema da Vercel)
+    expect(web.framework).toBe('vite')
     expect(web.buildCommand).toBe('npx electron-vite build')
     expect(web.outputDirectory).toBe('out/renderer')
     expect(viteConfig).toContain("index: resolve('src/renderer/index.html')")
