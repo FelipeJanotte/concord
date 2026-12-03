@@ -81,6 +81,24 @@ export class TestServer {
     return server
   }
 
+  /**
+   * Outra instância do mesmo servidor: mesmo banco, outro processo e porta (testes de várias instâncias com Redis,
+   * `server/tests/cluster.test.ts`). Não apaga o banco no `destroy` (é do servidor original).
+   */
+  static async startPeer(of: TestServer, env: Record<string, string> = {}): Promise<TestServer> {
+    const dataDir = mkdtempSync(join(tmpdir(), 'concord-test-'))
+    const shared: TestDatabase = { url: of.database.url, drop: async () => {} }
+    const peer = new TestServer(dataDir, shared, { ...of.extraEnv, ...env }, of.imports)
+    peer.ownerCreds = of.ownerCreds
+    try {
+      await peer.boot()
+    } catch (err) {
+      await peer.destroy()
+      throw err
+    }
+    return peer
+  }
+
   /** A dona, conectada (reconecta se o servidor reiniciou). */
   async asOwner(): Promise<TestUser> {
     if (!this.ownerCreds) throw new Error('servidor de teste iniciado sem dona (owner: false)')
@@ -150,6 +168,16 @@ export class TestServer {
     if (child.exitCode !== null) return
     const exited = new Promise((res) => child.once('exit', res))
     child.kill()
+    await exited
+  }
+
+  /** Mata o processo com SIGKILL: nem o `disconnect` dos sockets roda (instância que some de repente). */
+  async kill(): Promise<void> {
+    const child = this.child
+    if (!child || child.exitCode !== null) return
+    this.child = null
+    const exited = new Promise((res) => child.once('exit', res))
+    child.kill('SIGKILL')
     await exited
   }
 

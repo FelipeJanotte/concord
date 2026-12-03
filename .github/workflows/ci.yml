@@ -1,5 +1,10 @@
 # CI (A12): em todo PR e push na main, confere tipos e roda a suíte inteira.
-# Sem Docker: sem DATABASE_URL/DATABASE_URL_TEST os testes usam PGlite, e a voz usa o LiveKit falso dos testes.
+#
+# - check: typecheck e testes no Node 22 e no 26 (a Vercel roda o servidor em nodejs26.x), com PGlite e o LiveKit
+#   falso dos testes, sem Docker.
+# - servidor: o servidor como em produção (ADR 0019): Postgres e Redis de verdade, as migrations conferidas e
+#   aplicadas num banco vazio, e os testes do servidor no Postgres, incluindo o de várias instâncias
+#   (server/tests/cluster.test.ts, que só roda com REDIS_URL_TEST).
 name: CI
 
 on:
@@ -15,20 +20,26 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # o binário do Electron não é usado nos testes (o processo principal é testado com Electron falso)
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
 jobs:
   check:
-    name: typecheck e testes
+    name: typecheck e testes (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # o binário do Electron não é usado nos testes (o processo principal é testado com Electron falso)
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22: a versão do dev e do Docker; 26: a da Vercel
+        node: [22, 26]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Instalar dependências
@@ -39,3 +50,63 @@ jobs:
 
       - name: Testes
         run: npm test
+
+  server:
+    name: servidor com Postgres e Redis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: concord
+          POSTGRES_PASSWORD: concord
+          POSTGRES_DB: concord
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U concord -d concord"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      # cada teste cria e apaga o próprio banco a partir deste (server/tests/database.ts)
+      DATABASE_URL_TEST: postgres://concord:concord@localhost:5432/concord
+      REDIS_URL_TEST: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      # Na Vercel o deploy de produção aplica as migrations sozinho (npm run db:migrate no build):
+      # uma migration quebrada ou faltando derrubaria o deploy.
+      - name: Migrations conferem com o schema
+        run: npx drizzle-kit check
+
+      - name: Nenhuma mudança de schema sem migration
+        run: |
+          npx drizzle-kit generate --name ci-conferencia
+          if [ -n "$(git status --porcelain server/db/migrations)" ]; then
+            echo "::error::O schema (server/db/schema) mudou sem migration. Rode npm run db:generate e faça commit."
+            git status --porcelain server/db/migrations
+            exit 1
+          fi
+
+      - name: Migrations aplicam num banco vazio (duas vezes, a segunda sem fazer nada)
+        env:
+          DATABASE_URL_UNPOOLED: postgres://concord:concord@localhost:5432/concord
+        run: |
+          npm run db:migrate
+          npm run db:migrate
+
+      - name: Testes do servidor (Postgres + várias instâncias com Redis)
+        run: npx vitest run server/

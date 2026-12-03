@@ -1,7 +1,7 @@
 // Mapas compartilhados entre instâncias, sem Redis: comportam-se como Map/Set e aplicam as mensagens de fora.
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { clustered, INSTANCE_ID, once, SharedMap, SharedSet } from './cluster'
+import { clustered, clusterPrefix, INSTANCE_ID, once, SharedMap, SharedSet } from './cluster'
 
 const name = (): string => `teste:${randomUUID()}`
 const other = randomUUID()
@@ -64,6 +64,20 @@ describe('SharedSet sem Redis', () => {
     expect(set.dropOwners(new Set([other]))).toEqual(['b'])
     expect(set.delete('a')).toBe(true)
     expect(set.size).toBe(0)
+  })
+})
+
+describe('clusterPrefix', () => {
+  it('separa produção, cada branch de preview e o local (mesmo Redis, clusters diferentes)', () => {
+    expect(clusterPrefix({})).toBe('concord:local:')
+    expect(clusterPrefix({ VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' })).toBe('concord:production:')
+    expect(clusterPrefix({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/voz' })).toBe('concord:preview:feat-voz:')
+    expect(clusterPrefix({ VERCEL_ENV: 'preview', VERCEL_DEPLOYMENT_ID: 'dpl_1' })).toBe('concord:preview:dpl_1:')
+  })
+
+  it('REDIS_PREFIX força o prefixo (testes), sempre terminando em dois-pontos', () => {
+    expect(clusterPrefix({ REDIS_PREFIX: 'teste:abc', VERCEL_ENV: 'production' })).toBe('teste:abc:')
+    expect(clusterPrefix({ REDIS_PREFIX: 'teste:abc:' })).toBe('teste:abc:')
   })
 })
 

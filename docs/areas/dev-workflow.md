@@ -128,15 +128,29 @@ Para hospedar pela internet (voz fora da rede local, HTTPS): `deploy/README.md` 
 
 ## CI no GitHub (A12)
 
-`.github/workflows/ci.yml` roda em **todo PR** e em todo push na `main`: `npm ci`, `npm run typecheck` e `npm test`
-(Ubuntu, Node 22, cache do npm). Um PR novo no mesmo branch cancela a execução anterior.
+`.github/workflows/ci.yml` roda em **todo PR** e em todo push na `main` (Ubuntu, cache do npm). Um PR novo no mesmo
+branch cancela a execução anterior. Dois jobs:
+
+| Job | O que faz |
+|---|---|
+| `check` (Node 22 e 26) | `npm ci`, `npm run typecheck` e `npm test` com PGlite. As duas versões porque o dev e o Docker usam 22 e a Vercel roda o servidor em `nodejs26.x`. |
+| `server` | O servidor como em produção (ADR 0019), com Postgres 17 e Redis 7 como serviços: `drizzle-kit check`; `drizzle-kit generate` não pode gerar nada (schema mudou sem migration = vermelho); `npm run db:migrate` duas vezes num banco vazio; e `vitest run server/` com `DATABASE_URL_TEST` (cada teste no seu banco Postgres) e `REDIS_URL_TEST`. |
+
+- **Por que conferir migrations:** na Vercel o deploy de produção aplica as migrations sozinho
+  (`npm run db:migrate` no build); uma quebrada ou faltando derrubaria o deploy.
+- **Várias instâncias:** `server/tests/cluster.test.ts` sobe dois servidores no mesmo banco e no mesmo Redis
+  (`TestServer.startPeer`) e confere presença, mensagens, sala da conta, voz e a limpeza de instância morta
+  (`TestServer.kill`, SIGKILL). Cada execução usa um `REDIS_PREFIX` sorteado e intervalos curtos
+  (`CLUSTER_HEARTBEAT_MS`, `CLUSTER_INSTANCE_TTL_MS`, `CLUSTER_PURGE_MS`). Sem `REDIS_URL_TEST` o arquivo é pulado;
+  local: `docker run -p 6379:6379 redis:7-alpine` e `REDIS_URL_TEST=redis://localhost:6379` no `server/.env`.
 
 - **Sem Docker:** sem `DATABASE_URL`/`DATABASE_URL_TEST` os testes usam PGlite, e a voz usa o LiveKit falso
   (`server/tests/fake-livekit.ts`). Não há `server/.env` no CI (o `server/env.ts` só carrega se existir).
 - `ELECTRON_SKIP_BINARY_DOWNLOAD=1`: o binário do Electron não é baixado (o processo principal é testado com
   Electron falso, `vi.mock('electron')`).
 - O badge fica no topo do `README.md`. Para o PR vermelho **não** poder ser mergeado, o dono do repositório liga a
-  proteção da `main` (Settings → Branches → exigir o check "typecheck e testes").
+  proteção da `main` (Settings → Branches → exigir os checks "typecheck e testes (Node 22)", "typecheck e testes (Node 26)" e
+  "servidor com Postgres e Redis").
 - **Falhou só no CI:** quase sempre diferença de sistema (o CI é Linux; o time usa Windows): caminho com `\`,
   letra maiúscula em nome de arquivo (o Linux diferencia) ou fim de linha. Ver o log em Actions → CI.
 - Teste que depende de tempo e passou no Windows mas falhou no CI: a máquina do CI tem 2–4 núcleos; veja
