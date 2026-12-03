@@ -65,6 +65,9 @@ Rotas: `/api` e `/api/*` vão para `server`; o resto para `web`. No app, o ender
 - **Cache do banco** (cargos, conversas): quem muda avisa com `broadcast`, as outras recarregam (`access.ts`).
 - **Ficam por instância** (aceito): limites de requisição (`rate-limit.ts`, falhas de login em `auth.ts`), fila do
   jogo pokémon, caches de prévia de link e da PokéAPI, o player do bot de música.
+- **Um cluster por ambiente:** produção e previews usam o mesmo Upstash, então todas as chaves e canais levam um
+  prefixo (`clusterPrefix`): `concord:production:`, `concord:preview:<branch>:`, `concord:local:` (ou `REDIS_PREFIX`).
+  Sem isso um preview entraria no cluster da produção.
 - **Limpeza de instância morta:** chave `concord:instance:<id>` renovada a cada 10 s (vale 35 s); a cada 15 s quem
   está viva tira as conexões das mortas e uma avisa os apps (`user:left`, `voice:state`).
 - **Órfãos:** as limpezas de arquivos sem registro só olham arquivos com mais de 10 min (`ORPHAN_GRACE_MS`,

@@ -25,11 +25,30 @@ import type { AppServer } from './context'
 
 export const INSTANCE_ID = randomUUID()
 
-const PREFIX = 'concord:'
-const CHANNEL = `${PREFIX}cluster`
-const HEARTBEAT_MS = 10_000
-const INSTANCE_TTL_MS = 35_000
-const PURGE_MS = 15_000
+/**
+ * Prefixo de todas as chaves e canais no Redis. Separa os ambientes que dividem o mesmo Redis (na Vercel o Upstash
+ * está ligado a produção e preview): sem isso um servidor de preview entraria no cluster da produção, veria os
+ * usuários dela e os `io.emit` dele chegariam aos apps de produção. Cada branch de preview tem o seu.
+ * `REDIS_PREFIX` força um (testes).
+ */
+export function clusterPrefix(env: NodeJS.ProcessEnv = process.env): string {
+  const forced = env.REDIS_PREFIX?.trim()
+  if (forced) return forced.endsWith(':') ? forced : `${forced}:`
+  const vercelEnv = env.VERCEL_ENV?.trim()
+  if (!vercelEnv) return 'concord:local:'
+  if (vercelEnv === 'production') return 'concord:production:'
+  const scope = (env.VERCEL_GIT_COMMIT_REF || env.VERCEL_DEPLOYMENT_ID || 'sem-branch').replace(/[^\w.-]/g, '-')
+  return `concord:${vercelEnv}:${scope}:`
+}
+
+let PREFIX = clusterPrefix()
+const channel = (): string => `${PREFIX}cluster`
+
+/** Intervalos da chave de vida e da limpeza (as variáveis encurtam nos testes). */
+const positive = (raw: string | undefined, fallback: number): number => (Number(raw) > 0 ? Number(raw) : fallback)
+const HEARTBEAT_MS = positive(process.env.CLUSTER_HEARTBEAT_MS, 10_000)
+const INSTANCE_TTL_MS = positive(process.env.CLUSTER_INSTANCE_TTL_MS, 35_000)
+const PURGE_MS = positive(process.env.CLUSTER_PURGE_MS, 15_000)
 
 type Scope = 'connection' | 'global'
 
@@ -77,7 +96,7 @@ function logError(label: string): (err: unknown) => void {
 
 function publish(op: MapOp | BroadcastOp): void {
   if (!pub) return
-  pub.publish(CHANNEL, JSON.stringify(op)).catch(logError('publish'))
+  pub.publish(channel(), JSON.stringify(op)).catch(logError('publish'))
 }
 
 function persistOp(replica: Replica, op: MapOp): void {
@@ -384,6 +403,7 @@ export function onPurge(fn: PurgeListener): void {
 export async function startCluster(io: AppServer, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.REDIS_URL?.trim()
   if (!url || pub) return
+  PREFIX = clusterPrefix(env)
   const client: Redis = createClient({ url })
   client.on('error', logError('redis'))
   const adapterSub = client.duplicate()
@@ -396,11 +416,11 @@ export async function startCluster(io: AppServer, env: NodeJS.ProcessEnv = proce
   const beat = (): Promise<unknown> => client.set(instanceKey(INSTANCE_ID), '1', { PX: INSTANCE_TTL_MS })
   await beat()
   io.adapter(createAdapter(client, adapterSub, { key: `${PREFIX}socket.io` }))
-  await stateSub.subscribe(CHANNEL, onMessage)
+  await stateSub.subscribe(channel(), onMessage)
   await loadAll(client)
   await purgeDeadInstances()
 
   setInterval(() => void beat().catch(logError('chave de vida')), HEARTBEAT_MS).unref()
   setInterval(() => void purgeDeadInstances().catch(logError('limpeza')), PURGE_MS).unref()
-  console.log(`[cluster] instância ${INSTANCE_ID.slice(0, 8)} ligada ao Redis`)
+  console.log(`[cluster] instância ${INSTANCE_ID.slice(0, 8)} ligada ao Redis (${PREFIX})`)
 }
