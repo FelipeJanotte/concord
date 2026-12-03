@@ -32,7 +32,7 @@ O projeto `concord` da Vercel tem dois serviços no `vercel.json` (Vercel Servic
 | Serviço | O que é |
 |---|---|
 | `web` | O renderer como site estático: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci`, `npx electron-vite build`, saída `out/renderer`, cache longo em `/assets/*`. |
-| `server` | O servidor como Function: entrada `server/vercel.ts` (exporta o `http.Server` de `server/app.ts`, sem `listen`), prefixo `/api`, `maxDuration` 800 s (o WebSocket cai nesse tempo e o app reconecta). O build roda `npm run db:migrate`. |
+| `server` | O servidor como Function: entrada `server/vercel.ts` (exporta o `http.Server` de `server/app.ts`, sem `listen`), prefixo `/api`, `maxDuration` 300 s, o máximo do plano Hobby (o WebSocket cai nesse tempo e o app reconecta; no Pro dá para subir até 800). O build roda `npm run db:migrate`. |
 
 Rotas: `/api` e `/api/*` vão para `server`; o resto para `web`. No app, o endereço do servidor é
 `https://<domínio>/api`; `socketTarget()` (`lib/core.ts`) separa a origem e põe o caminho no `path` do Socket.IO

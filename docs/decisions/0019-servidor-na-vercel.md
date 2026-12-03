@@ -10,7 +10,7 @@ memória quem está online, as salas de voz, chamadas, timeouts e caches de perm
 cada módulo emite percorrendo os sockets do próprio processo (`io.sockets.sockets`).
 
 Na Vercel o servidor vira uma Function: várias instâncias ao mesmo tempo, disco temporário, e o WebSocket cai
-quando a função chega ao tempo máximo (até 800 s; o app reconecta).
+quando a função chega ao tempo máximo (300 s no Hobby, até 800 s no Pro; o app reconecta).
 
 ## Decisão
 O servidor roda como serviço `server` do `vercel.json` (entrada `server/vercel.ts`, em `/api`), com Postgres no

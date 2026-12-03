@@ -14,7 +14,7 @@
       "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
       "buildCommand": "npm run db:migrate",
       "functions": {
-        "server/vercel.ts": { "maxDuration": 800 }
+        "server/vercel.ts": { "maxDuration": 300 }
       }
     }
   },
@@ -32,7 +32,12 @@
   "headers": [
     {
       "source": "/assets/(.*)",
-      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
     }
   ]
 }
