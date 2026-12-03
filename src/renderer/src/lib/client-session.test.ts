@@ -83,6 +83,8 @@ describe('reconexão', () => {
   })
 
   it('caiu estando numa sala de voz: depois do hello pede para voltar à mesma sala', async () => {
+    // o jsdom não tem microfone: o VoiceClient avisa no console e entra "só ouvindo" (não é o que este teste olha)
+    const quiet = [vi.spyOn(console, 'warn').mockImplementation(() => {}), vi.spyOn(console, 'error').mockImplementation(() => {})]
     const done = connect('http://localhost:3001', 'token-salvo')
     serverAccepts()
     await done
@@ -93,6 +95,7 @@ describe('reconexão', () => {
     serverAccepts()
     await vi.advanceTimersByTimeAsync(0)
     expect(fake.sent('voice:join').map(([p]) => (p as { channelId: string }).channelId)).toEqual(['sala-1'])
+    for (const spy of quiet) spy.mockRestore()
   })
 
   it('caiu fora da voz, ou saiu pelo logout: não entra em sala nenhuma ao voltar', async () => {
