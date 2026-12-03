@@ -122,6 +122,11 @@ clica na sala ─► createLocalAudioTrack(echoCancellation/noiseSuppression/aut
   o `join` devolve `{ cancelled: true }` (sem erro) e o `joinVoice` **não** grava `myVoiceChannelId` (antes a UI
   mostrava a pessoa na sala sem áudio). Testes: bloco "revisão do #9" em `lib/voice.test.ts` e
   `lib/actions/voice-join.test.ts`.
+- **Socket do Concord caiu e voltou:** a queda ainda fecha a sala (`voice.teardown()` no `disconnect`, e o servidor
+  tira a conexão antiga da lista e do LiveKit), mas o `client.ts` lembra a sala (`rejoinAfterReconnect`) e chama
+  `joinVoice(sala, { show: false })` logo depois do `hello`: a pessoa volta sozinha, com corte de um ou dois
+  segundos. Na Vercel isso acontece a cada `maxDuration` do servidor (`docs/areas/deploy.md`). Logout esquece a
+  sala. Testes: "caiu estando numa sala de voz" em `lib/client-session.test.ts`.
 - **Queda não pedida** (`RoomEvent.Disconnected` com a Room ainda ativa: removido pelo servidor, sala encerrada,
   LiveKit fora do ar): sai, avisa o servidor e chama `voice.onUnexpectedDisconnect(mensagem)`, que em
   `lib/actions/voice.ts` limpa a store e mostra o toast. `teardown()` remove os listeners antes de desconectar,
