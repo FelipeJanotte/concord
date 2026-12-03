@@ -14,8 +14,10 @@ import { deleteExpiredSessions } from '../repo/sessions'
 
 async function clearExpiredStatuses(): Promise<void> {
   const cleared = new Set(await clearExpiredCustomStatuses(Date.now()))
-  for (const u of users.values()) {
-    if (cleared.has(u.accountId)) u.customStatus = null
+  for (const [socketId, u] of users) {
+    if (!cleared.has(u.accountId)) continue
+    u.customStatus = null
+    users.set(socketId, u) // propaga para as outras instâncias
   }
 }
 
@@ -91,8 +93,8 @@ export const accountsModule: ServerModule = {
         if (res.ok) {
           const { name, tag, avatarUrl, bio, customStatus } = res.account
           const change: ProfileChange = { accountId: account.id, name, tag, avatarUrl, bio, customStatus }
-          for (const u of users.values()) {
-            if (u.accountId === account.id) Object.assign(u, change)
+          for (const [socketId, u] of users) {
+            if (u.accountId === account.id) users.set(socketId, Object.assign(u, change))
           }
           io.emit('user:updated', change)
         }

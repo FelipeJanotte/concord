@@ -11,7 +11,8 @@
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { Server } from 'socket.io'
 import { accountFromToken } from './auth'
-import { users, type AppServer, type ServerModule } from './context'
+import { accountRoom, users, type AppServer, type ServerModule } from './context'
+import { startCluster } from './cluster'
 import { databaseConfigFromEnv, openDatabase } from './db/client'
 import { ensureInitialData } from './db/seed'
 import { sendJson } from './http'
@@ -101,6 +102,8 @@ export function createConcordApp(options: { basePath?: string } = {}): ConcordAp
   async function boot(): Promise<void> {
     // O banco abre (e aplica as migrations, fora da Vercel) antes de aceitar qualquer conexão.
     await openDatabase(databaseConfigFromEnv())
+    // várias instâncias (Vercel): adaptador Redis e estado compartilhado, antes dos módulos lerem ou gravarem estado
+    await startCluster(io)
     const seeded = await ensureInitialData()
     if (seeded) console.log(`[banco] ${seeded}`)
     for (const mod of modules) await mod.init?.(io)
@@ -176,6 +179,7 @@ export function createConcordApp(options: { basePath?: string } = {}): ConcordAp
   })
 
   io.on('connection', (socket) => {
+    void socket.join(accountRoom(socket.data.accountId))
     for (const mod of modules) mod.socket?.(io, socket)
   })
 

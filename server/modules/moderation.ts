@@ -17,7 +17,7 @@ import {
   type OkResult
 } from '../../src/shared/types'
 import { allowed, currentAccess, dmMembersOf, emitToViewers } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { accountRoom, guard, users, type AppServer, type AppSocket, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { findAccount } from '../repo/accounts'
 import { recordAudit } from '../repo/audit'
@@ -44,11 +44,9 @@ const MINUTE_MS = 60_000
 
 async function removeFromCommunity(io: AppServer, accountId: string, removal: CommunityRemoval): Promise<void> {
   await deleteAccountSessions(accountId)
-  for (const socket of io.sockets.sockets.values()) {
-    if (socket.data.accountId !== accountId) continue
-    socket.emit('moderation:removed', removal)
-    socket.disconnect(true)
-  }
+  // todas as conexões da conta, em qualquer instância (inclusive as que ainda não mandaram o `hello`)
+  io.to(accountRoom(accountId)).emit('moderation:removed', removal)
+  io.in(accountRoom(accountId)).disconnectSockets(true)
 }
 
 function banReason(raw: unknown): string | null | undefined {
@@ -70,7 +68,7 @@ export const moderationModule: ServerModule = {
         if ('ok' in actor) return ack(actor)
         const targetId = typeof payload?.userId === 'string' ? payload.userId : ''
         const state = voiceStates().find((v) => v.userId === targetId)
-        const target = io.sockets.sockets.get(targetId)?.data.user
+        const target = users.get(targetId)
         // Sala que eu não vejo = como se a pessoa não estivesse em sala (não revela sala privada).
         if (!state || !target || !(await allowed(actor.accountId, 'view', state.channelId))) {
           return ack(fail('Essa pessoa não está numa sala de voz'))
@@ -102,7 +100,7 @@ export const moderationModule: ServerModule = {
         const targetId = typeof payload?.userId === 'string' ? payload.userId : ''
         const channelId = typeof payload?.channelId === 'string' ? payload.channelId : ''
         const state = voiceStates().find((v) => v.userId === targetId)
-        const target = io.sockets.sockets.get(targetId)?.data.user
+        const target = users.get(targetId)
         // Sala que eu não vejo = como se a pessoa não estivesse em sala (não revela sala privada).
         if (!state || !target || !(await allowed(actor.accountId, 'view', state.channelId))) {
           return ack(fail('Essa pessoa não está numa sala de voz'))
@@ -137,7 +135,7 @@ export const moderationModule: ServerModule = {
         // Silenciar só quem está numa sala que eu vejo; tirar o silêncio vale sempre (a pessoa pode ter saído).
         if (payload.muted) {
           const rooms = voiceStates()
-            .filter((v) => io.sockets.sockets.get(v.userId)?.data.user?.accountId === accountId)
+            .filter((v) => users.get(v.userId)?.accountId === accountId)
             .map((v) => v.channelId)
           const visible = await Promise.all(rooms.map((id) => allowed(actor.accountId, 'view', id)))
           if (!visible.some(Boolean)) return ack(fail('Essa pessoa não está numa sala de voz'))

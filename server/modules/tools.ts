@@ -20,7 +20,7 @@ import {
   type ToolResult
 } from '../../src/shared/types'
 import { allowed, currentAccess, dmMembersOf, emitToViewers } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { guard, users, type AppServer, type AppSocket, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { findChannel } from '../repo/channels'
 import { findToolMessage, insertMessage } from '../repo/messages'
@@ -136,7 +136,7 @@ async function moveTeams(io: AppServer, socket: AppSocket, raw: unknown): Promis
   // quem está na voz, só nas salas da comunidade que eu vejo (chamada privada não entra)
   const people: VoicePerson[] = []
   for (const state of voiceStates()) {
-    const target = io.sockets.sockets.get(state.userId)?.data.user
+    const target = users.get(state.userId)
     if (!target || dmMembersOf(state.channelId) || !(await allowed(user.accountId, 'view', state.channelId))) continue
     people.push({ socketId: state.userId, accountId: target.accountId, name: target.name, tag: target.tag, channelId: state.channelId })
   }

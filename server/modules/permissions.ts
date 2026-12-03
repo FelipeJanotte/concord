@@ -33,7 +33,7 @@ import {
   type Role
 } from '../../src/shared/types'
 import { currentAccess, initAccess, reloadAccess, visibleChannels } from '../access'
-import { guard, type AppServer, type ServerModule } from '../context'
+import { accountRoom, guard, onlineAccounts, type AppServer, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { findAccount } from '../repo/accounts'
 import { recordAudit } from '../repo/audit'
@@ -91,14 +91,13 @@ export async function applyAccessChange(io: AppServer, before: AccessState): Pro
   const after = await reloadAccess()
   const channels = await listChannels()
   const channelIds = channels.map((c) => c.id)
-  for (const socket of io.sockets.sockets.values()) {
-    const user = socket.data.user
-    if (!user) continue
+  for (const accountId of onlineAccounts()) {
+    const room = io.to(accountRoom(accountId))
     // cada um recebe só as regras dos canais que vê
-    socket.emit('access:updated', accessFor(after, user.accountId, channelIds))
-    const was = visibleChannels(before, user.accountId, channels).map((c) => c.id).join()
-    const now = visibleChannels(after, user.accountId, channels)
-    if (now.map((c) => c.id).join() !== was) socket.emit('channels:visible', now)
+    room.emit('access:updated', accessFor(after, accountId, channelIds))
+    const was = visibleChannels(before, accountId, channels).map((c) => c.id).join()
+    const now = visibleChannels(after, accountId, channels)
+    if (now.map((c) => c.id).join() !== was) room.emit('channels:visible', now)
   }
   // sai da sala quem perdeu acesso; todos recebem o voice:state das salas que veem
   applyVoiceAccess(io, after)

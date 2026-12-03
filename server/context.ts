@@ -7,6 +7,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Server, Socket } from 'socket.io'
 import type { ClientToServerEvents, ServerToClientEvents, User } from '../src/shared/types'
+import { SharedMap } from './cluster'
 
 export interface SocketData {
   /** conta dona do socket (vem do token, definido no handshake) */
@@ -27,8 +28,21 @@ export interface ServerModule {
   init?: (io: AppServer) => void | Promise<void>
 }
 
-/** Quem está online: socket.id → usuário (uma conta pode ter várias conexões). */
-export const users = new Map<string, User>()
+/**
+ * Quem está online: socket.id → usuário (uma conta pode ter várias conexões). Compartilhado entre instâncias
+ * (`server/cluster.ts`): é a lista de conexões de todas elas, não só das deste processo. Para falar com uma conexão
+ * use `io.to(socketId)`; com todas as de uma conta, `io.to(accountRoom(accountId))` — nunca `io.sockets.sockets`,
+ * que só tem as conexões desta instância.
+ */
+export const users = new SharedMap<User>('users', { scope: 'connection' })
+
+/** Sala do Socket.IO com todas as conexões da conta (entram nela ao conectar, em `server/app.ts`). */
+export const accountRoom = (accountId: string): string => `account:${accountId}`
+
+/** Contas online, cada uma uma vez. */
+export function onlineAccounts(): string[] {
+  return [...new Set([...users.values()].map((u) => u.accountId))]
+}
 
 /**
  * Roda um handler async sem deixar um erro virar `unhandledRejection` (que

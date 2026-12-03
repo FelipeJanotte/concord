@@ -10,7 +10,7 @@ import {
   type FriendResult,
   type ServerToClientEvents
 } from '../../src/shared/types'
-import { guard, users, type AppServer, type ServerModule } from '../context'
+import { accountRoom, guard, users, type AppServer, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import {
   block,
@@ -38,11 +38,9 @@ export function isOnline(accountId: string): boolean {
 
 type Event = keyof ServerToClientEvents
 
-/** Emite para todas as conexões de uma conta. */
+/** Emite para todas as conexões de uma conta (em qualquer instância). */
 export function emitToAccount<E extends Event>(io: AppServer, accountId: string, event: E, payload: Parameters<ServerToClientEvents[E]>[0]): void {
-  for (const socket of io.sockets.sockets.values()) {
-    if (socket.data.user?.accountId === accountId) (socket.emit as (ev: string, data: unknown) => boolean)(event, payload)
-  }
+  ;(io.to(accountRoom(accountId)).emit as (ev: string, data: unknown) => boolean)(event, payload)
 }
 
 /** Como `me` vê `other` agora (null = sem relação). Online só para amigos. */

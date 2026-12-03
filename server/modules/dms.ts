@@ -5,7 +5,7 @@
  */
 import type { DmEntry, DmOpenResult } from '../../src/shared/types'
 import { rememberDm } from '../access'
-import { guard, type ServerModule } from '../context'
+import { accountRoom, guard, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { listDms, findDm, openDm } from '../repo/dms'
 import { blockedBetween, findFriendAccount, getRelation } from '../repo/friends'
@@ -51,9 +51,7 @@ export const dmsModule: ServerModule = {
           const self = await findFriendAccount(me)
           // a outra pessoa (todas as janelas) e as minhas outras janelas ficam sabendo
           if (self) emitToAccount(io, accountId, 'dm:created', { channel, other: self })
-          for (const s of io.sockets.sockets.values()) {
-            if (s.id !== socket.id && s.data.user?.accountId === me) s.emit('dm:created', dm)
-          }
+          io.to(accountRoom(me)).except(socket.id).emit('dm:created', dm)
         }
         ack({ ok: true, dm })
       })

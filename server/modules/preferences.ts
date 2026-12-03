@@ -12,7 +12,7 @@ import {
   type PreferencesUpdate,
   type SavedTheme
 } from '../../src/shared/types'
-import { guard, type ServerModule } from '../context'
+import { accountRoom, guard, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { getPreferences, updatePreferences } from '../repo/preferences'
 import { isUuid } from '../repo/util'
@@ -82,9 +82,7 @@ export const preferencesModule: ServerModule = {
         const preferences = await updatePreferences(user.accountId, update)
         if (update.doNotDisturb !== undefined) setDoNotDisturb(io, user.accountId, update.doNotDisturb)
         // as outras janelas da mesma conta mudam junto
-        for (const other of io.sockets.sockets.values()) {
-          if (other.id !== socket.id && other.data.user?.accountId === user.accountId) other.emit('preferences:updated', preferences)
-        }
+        io.to(accountRoom(user.accountId)).except(socket.id).emit('preferences:updated', preferences)
         ack({ ok: true, preferences })
       })
     })
