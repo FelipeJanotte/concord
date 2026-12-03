@@ -9,7 +9,10 @@ Gerenciador de pacotes: **npm** (não use pnpm/yarn; o projeto foi revertido do 
 
 | Caminho | O que é |
 |---|---|
-| `server/index.ts` | Bootstrap do servidor Node: HTTP + Socket.IO, middleware que exige token de sessão e a **lista de módulos**. Sem lógica de domínio. |
+| `server/app.ts` | Monta o servidor sem abrir porta: HTTP + Socket.IO, middleware que exige token de sessão, prefixo opcional (`API_BASE_PATH`) e a **lista de módulos**. Sem lógica de domínio. |
+| `server/index.ts`, `server/vercel.ts` | Entradas: `index.ts` abre a porta (dev, Docker); `vercel.ts` exporta o `http.Server` para a função da Vercel, com prefixo `/api` (`docs/areas/deploy.md`). |
+| `server/cluster.ts` | Várias instâncias (Vercel): adaptador Redis do Socket.IO, `SharedMap`/`SharedSet` (estado replicado), `once`, `broadcast` e limpeza de instância morta. Sem `REDIS_URL`, desligado. Regras em `docs/areas/deploy.md`. |
+| `server/scripts/migrate.ts` | `npm run db:migrate`: aplica as migrations e sai (build do serviço do servidor na Vercel, só em produção). |
 | `server/modules/` | Um arquivo por domínio (`accounts`, `channels`, `messages`, `voice`, `presence`), cada um exporta um `ServerModule` (`http?` e `socket?`). |
 | `server/livekit.ts` | Configuração do LiveKit (`LIVEKIT_*`), token de acesso por sala (`createVoiceCredentials`) e remoção da sala (`kickFromRoom`, `closeRoom`). |
 | `server/context.ts` | Tipos `AppServer`/`AppSocket`/`ServerModule`, mapa `users` (online) e `guard()` para handlers async. `socket.data.user` existe depois do `hello`. |
@@ -47,7 +50,7 @@ Gerenciador de pacotes: **npm** (não use pnpm/yarn; o projeto foi revertido do 
 | `server/tests/` | Testes de integração e helpers: `helpers.ts` (`TestServer` com a dona: `asOwner()`, `createChannel()`), `database.ts` (banco de teste), `fake-livekit.ts` (LiveKit falso: `FakeLiveKit`, `liveKitEnv`), `fake-music-playback.ts` (fonte e bot de música falsos, carregados por `TestServer.start({ imports })`). |
 | `server/middleware/rate-limit.ts` | Limite de requisições (balde de fichas) por conta/IP: mensagens, uploads, canais, perfil, "digitando", cadastro e login. Regras em `LIMITS`. |
 | `server/db/backup.ts`, `server/modules/backup.ts` | Backup automático do PGlite (`DATA_DIR/backups`, diário, mantém 7) e `npm run db:restore`. Com Postgres: serviço `pg-backup` do compose. |
-| `server/storage/` | `FileStorage` (disco hoje; S3/R2 depois) e `sniff.ts` (tipo e dimensões da imagem pelos bytes). |
+| `server/storage/` | `FileStorage` (disco, ou Vercel Blob em `blob.ts` quando há `BLOB_STORE_ID`/`BLOB_READ_WRITE_TOKEN`; `fileStorage(pasta, dir)` escolhe) e `sniff.ts` (tipo e dimensões da imagem pelos bytes). |
 | `server/auth.ts` | Contas: cadastro e-mail+senha (scrypt), login, sessões por token (30 dias desde o último uso, renovadas no máximo 1x por dia), login com Google, perfil `nome#id`, foto, bio e status personalizado. O id é único e imutável (o nome pode mudar). |
 | `src/shared/profile.ts`, `src/renderer/src/lib/custom-status.ts`, `components/CustomStatusText.tsx`, `components/CustomStatusDialog.tsx` | Bio e status personalizado: regras puras (`parseBio`, `parseCustomStatus`, `isSingleEmoji`, `activeCustomStatus`, `customStatusExpiry`), `useActiveCustomStatus` (esconde no vencimento sem evento), linha curta emoji + texto (membros, amigos, perfil) e o diálogo "Definir status personalizado" do menu "Status e conta". Bio no `UserProfileDialog` (`FormattedText` de `chat/MessageText.tsx`, sem menções) e no `AccountSettings`. `docs/areas/accounts.md`. |
 | `src/shared/types/` | **Contrato** entre app e servidor: um arquivo por domínio (tipos + `<Dominio>ClientEvents`/`<Dominio>ServerEvents`); `index.ts` compõe `ServerToClientEvents` / `ClientToServerEvents`. Importe sempre de `@shared/types`. |
@@ -90,7 +93,7 @@ Gerenciador de pacotes: **npm** (não use pnpm/yarn; o projeto foi revertido do 
 | `src/renderer/src/lib/mic-gate.ts`, `src/renderer/src/lib/mic-level.ts` | Sensibilidade do microfone (com e sem supressão): `nextGate`/`clampSensitivity` (puras, -100 a 0 dB, padrão -60) e `MicGate` (portão no fim do `MicGainProcessor` e do `AutoNoiseProcessor`), e `MicLevelMonitor` (nível do microfone fora da sala para a barra do slider). `docs/areas/voice.md`. |
 | `src/renderer/src/components/ui/` | Componentes shadcn/ui (estilo new-york, importando de `radix-ui`). |
 | `src/shared/pokemon/`, `server/modules/pokemon.ts`, `server/pokemon/`, `server/repo/pokemon.ts`, `server/db/schema/pokemon.ts`, `src/shared/types/pokemon.ts`, `components/pokemon/`, `assets/pokemon/`, `lib/actions/pokemon.ts`, `store/pokemon.ts` | Jogo de pokémon com o estado no servidor (ADR 0017): regras puras compartilhadas (`game.ts`: batalha, XP, golpes por nível, evolução, shop, hold items; `auto.ts`: decisão do modo AFK; `items.ts`; `regions.ts`; `market.ts` do RMT; `map.ts`), `pokemon:act` validado e sorteado no servidor (`server/pokemon/engine.ts`), PokeAPI com cache (`server/pokemon/pokeapi.ts`), saves e anúncios no Postgres; telas mapa (modal do Mapa com as regiões e a caçada: `MapDialog`, evento `pokemon:dex`), batalha, mochila, computador, Shop (Market/RMT) e cartão do treinador, em pixel art (`components/pokemon/pixel.css`, `PixelIcon`, `StoneIcon`, fonte `@fontsource/pixelify-sans`; artes PNG geradas pela skill codixel em `scripts/pokemon-art.cjs`, folhas dos treinadores em `scripts/pokemon-art-sources/trainers/`, escolha do treinador em `src/shared/pokemon/trainers.ts` e `components/pokemon/TrainerSprite.tsx`). `docs/areas/pokemon.md`. |
-| `vercel.json`, `src/renderer/src/lib/default-server.ts`, `src/renderer/src/env.d.ts` | Versão web opcional (`docs/areas/deploy.md`): a Vercel publica só `out/renderer`; `VITE_DEFAULT_SERVER` no build define o servidor padrão da tela de login (também no instalador); `VITE_APP_VERSION` (do `package.json`, via `electron.vite.config.ts`) aparece no fim do menu das Configurações. |
+| `vercel.json`, `src/renderer/src/lib/default-server.ts`, `src/renderer/src/env.d.ts` | Vercel (`docs/areas/deploy.md`): serviços `web` (`out/renderer`) e `server` (`server/vercel.ts` em `/api`, em migração: ADR 0019); `VITE_DEFAULT_SERVER` no build define o servidor padrão da tela de login (também no instalador); `VITE_APP_VERSION` (do `package.json`, via `electron.vite.config.ts`) aparece no fim do menu das Configurações. |
 | `docker-compose.yml`, `livekit.yaml`, `.env.example` | Infra local: PostgreSQL 17 e LiveKit (SFU). Credenciais de dev espelhadas em `server/.env.example`; `.env` na raiz (modelo `.env.example`) é do compose: `LIVEKIT_NODE_IP` para a voz de quem vem de outra máquina. |
 | `.github/workflows/ci.yml` | CI (A12): typecheck + testes em todo PR e push na `main` (Ubuntu, Node 22, PGlite, sem Docker). |
 | `.github/workflows/pr-version.yml`, `.github/workflows/auto-release.yml`, `.github/workflows/release.yml`, `.github/scripts/next-version.mjs` | Versão e release automáticas: o PR recebe o commit da versão no `package.json` (patch; labels `release: minor`/`release: major`/`sem release`; secret `RELEASE_TOKEN`); no merge, tag `vX.Y.Z` e instalador no GitHub Releases (`docs/areas/updates.md`). |
@@ -172,11 +175,11 @@ Critério forte deixa quem executa fechar o laço sozinho; "faz funcionar" obrig
 
 ## Regras do projeto
 
-Regras deste projeto (R1–R14); os princípios acima (P0–P8) valem por cima delas.
+Regras deste projeto (R1–R15); os princípios acima (P0–P8) valem por cima delas.
 
 1. **Todo evento novo começa em `src/shared/types/<dominio>.ts`.** Depois `server/modules/`, depois `lib/actions/`, depois UI.
 2. Componentes **leem** estado com `useApp(selector)` e **agem** chamando funções de `@/lib/client`. Não use o socket direto em componentes.
-3. **Arquivos de registro** (`shared/types/index.ts`, `server/index.ts`, `lib/client.ts`, `store/index.ts`) só recebem linhas de registro de um domínio novo, nunca lógica. Isso evita conflito entre os dois devs (ver `docs/ROADMAP.md`).
+3. **Arquivos de registro** (`shared/types/index.ts`, `server/app.ts`, `lib/client.ts`, `store/index.ts`) só recebem linhas de registro de um domínio novo, nunca lógica. Isso evita conflito entre os dois devs (ver `docs/ROADMAP.md`).
 4. Módulos do servidor **não importam `server/db/`**: leem e gravam pelo `server/repo/`. Mudou o schema → `npm run db:generate` (só depois do rebase na `main`) e nunca edite uma migration já mergeada.
 5. **Toda tarefa vem com testes automatizados** (vitest, `*.test.ts` ao lado do código). Uma tarefa só está completa quando `npm test` **e** `npm run typecheck` passam por completo. Testes de integração do servidor ficam em `server/tests/<dominio>.test.ts` e sobem o servidor de verdade (`server/tests/helpers.ts`); ações do app são testadas com o socket falso (`src/renderer/src/test/fake-socket.ts`); componentes com `// @vitest-environment jsdom` + Testing Library (veja `components/chat/chat.test.tsx`).
 6. Handlers async do servidor rodam dentro de `guard('evento', async () => { ... })` (erro não derruba o processo).
@@ -188,6 +191,7 @@ Regras deste projeto (R1–R14); os princípios acima (P0–P8) valem por cima d
 12. Textos da interface em **português do Brasil**.
 13. Aliases: `@/` → `src/renderer/src/`, `@shared/` → `src/shared/` (o servidor importa por caminho relativo `../src/shared/types`).
 14. **Toda tarefa, todo módulo novo e toda alteração vêm com a documentação correspondente** em `docs/areas/<area>.md`. Sem isso a tarefa **não está finalizada**, mesmo com testes e typecheck passando. Ver "Definição de pronto" abaixo.
+15. **O servidor roda em várias instâncias na Vercel** (ADR 0019): nada de `io.sockets.sockets` (use `io.to(socketId)`, `io.to(accountRoom(id))` ou `emitToViewers`), estado em memória que outra instância lê é `SharedMap`/`SharedSet` (`server/cluster.ts`), e nada de `setInterval` para limpeza (use o `sweep` do módulo). Regras em `docs/areas/deploy.md`, "Várias instâncias".
 
 ## Definição de pronto
 

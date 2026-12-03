@@ -23,27 +23,31 @@ import {
   type VoiceState
 } from '../../src/shared/types'
 import { accessSnapshot, allowed, currentAccess, dmMembersOf } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { once, onPurge, SharedMap, SharedSet } from '../cluster'
+import { guard, users, type AppServer, type ServerModule } from '../context'
 import { closeRoom, createVoiceCredentials, kickFromRoom, liveKitConfig, updateVoicePermissions } from '../livekit'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { findChannel } from '../repo/channels'
 import { listServerMutes, setServerMute } from '../repo/moderation'
 import { isTimedOut, onTimeoutsChange } from './timeouts'
 
+// Tudo compartilhado entre instâncias (`server/cluster.ts`). Objeto lido daqui e alterado precisa de `set` de novo.
+
 /** socket.id → estado de voz */
-const voice = new Map<string, VoiceState>()
+const voice = new SharedMap<VoiceState>('voice:state', { scope: 'connection' })
 /** socket.id → o que o token/LiveKit permite publicar agora (para só atualizar o que mudou) */
-const published = new Map<string, VoicePermissions>()
+const published = new SharedMap<VoicePermissions>('voice:published', { scope: 'connection' })
 /**
  * socket.id → a escolha da própria pessoa (botão de microfone, sem microfone), separada do silêncio
  * forçado (sem `speak`, moderador). Quando ela volta a poder falar, o `muted` da lista volta a ser
  * isto na hora, sem esperar o app avisar (antes ficava "mutada" até clicar para se desmutar).
  */
-const selfMuted = new Map<string, boolean>()
+const selfMuted = new SharedMap<boolean>('voice:self-muted', { scope: 'connection' })
 /** contas silenciadas por um moderador (B6): cache do banco (`server_mutes`), carregado no `init`. */
-const serverMuted = new Set<string>()
-const screenPreviews = new Map<string, string>()
-const watchRequests = new Map<string, string[]>()
+const serverMuted = new SharedSet('voice:server-muted', { scope: 'global' })
+/** prévia da tela (data URL grande e passageira): só avisa as outras instâncias, não guarda no Redis */
+const screenPreviews = new SharedMap<string>('voice:previews', { scope: 'connection', persist: false })
+const watchRequests = new SharedMap<string[]>('voice:watching', { scope: 'connection' })
 
 const PREVIEW_UNAVAILABLE: ScreenPreviewResult = { ok: false, error: 'Prévia indisponível' }
 
@@ -130,12 +134,9 @@ export function onVoiceRoomsChange(fn: (io: AppServer) => void): void {
   roomListeners.add(fn)
 }
 
-/** `voice:state` (sempre a lista completa que cada conexão pode ver). */
+/** `voice:state` (sempre a lista completa que cada conexão pode ver), para as conexões de todas as instâncias. */
 export function emitVoice(io: AppServer): void {
-  for (const socket of io.sockets.sockets.values()) {
-    const user = socket.data.user
-    if (user) socket.emit('voice:state', voiceStatesFor(user.accountId, socket.id))
-  }
+  for (const [socketId, user] of users) io.to(socketId).emit('voice:state', voiceStatesFor(user.accountId, socketId))
   for (const fn of roomListeners) fn(io)
 }
 
@@ -146,42 +147,46 @@ export function emitVoice(io: AppServer): void {
  * `share` a tela para). No fim, cada um recebe o `voice:state` das salas que vê.
  */
 export function applyVoiceAccess(io: AppServer, access: AccessState): void {
-  for (const state of voiceStates()) {
-    const socket = io.sockets.sockets.get(state.userId)
-    const accountId = socket?.data.user?.accountId
-    if (!socket || !accountId) continue
+  for (const current of voiceStates()) {
+    const socketId = current.userId
+    const accountId = users.get(socketId)?.accountId
+    if (!accountId) continue
     // conversa privada: cargos e regras não valem (o bloqueio é tratado por `leaveDmVoice`)
-    if (dmMembersOf(state.channelId)) continue
-    if (!can(access, accountId, 'connect', state.channelId)) {
-      leaveVoice(io, socket, { emit: false })
+    if (dmMembersOf(current.channelId)) continue
+    if (!can(access, accountId, 'connect', current.channelId)) {
+      leaveVoice(io, socketId, { emit: false })
       continue
     }
-    state.serverMuted = isServerMuted(accountId)
+    const state: VoiceState = { ...current, serverMuted: isServerMuted(accountId) }
     const next = voicePermissions(access, accountId, state.channelId)
-    const before = published.get(socket.id)
-    if (before && before.canSpeak === next.canSpeak && before.canShare === next.canShare && before.canVideo === next.canVideo) continue
-    published.set(socket.id, next)
+    const before = published.get(socketId)
+    if (before && before.canSpeak === next.canSpeak && before.canShare === next.canShare && before.canVideo === next.canVideo) {
+      if (state.serverMuted !== current.serverMuted) voice.set(socketId, state)
+      continue
+    }
+    published.set(socketId, next)
     // sem `speak` aparece silenciado; voltou a poder falar: volta ao que a própria pessoa escolheu
-    state.muted = !next.canSpeak || (selfMuted.get(socket.id) ?? state.muted)
+    state.muted = !next.canSpeak || (selfMuted.get(socketId) ?? state.muted)
     if (!next.canShare) {
       state.sharing = false
-      screenPreviews.delete(socket.id)
-      forgetScreen(socket.id)
+      screenPreviews.delete(socketId)
+      forgetScreen(socketId)
     }
-    if (liveKitConfig) void updateVoicePermissions(liveKitConfig, state.channelId, socket.id, next)
+    voice.set(socketId, state)
+    if (liveKitConfig) void updateVoicePermissions(liveKitConfig, state.channelId, socketId, next)
   }
   emitVoice(io)
 }
 
-function leaveVoice(io: AppServer, socket: AppSocket, { emit = true } = {}): void {
-  const state = voice.get(socket.id)
+function leaveVoice(io: AppServer, socketId: string, { emit = true } = {}): void {
+  const state = voice.get(socketId)
   if (!state) return
-  voice.delete(socket.id)
-  published.delete(socket.id)
-  selfMuted.delete(socket.id)
-  screenPreviews.delete(socket.id)
-  forgetConnection(socket.id)
-  if (liveKitConfig) void kickFromRoom(liveKitConfig, state.channelId, socket.id)
+  voice.delete(socketId)
+  published.delete(socketId)
+  selfMuted.delete(socketId)
+  screenPreviews.delete(socketId)
+  forgetConnection(socketId)
+  if (liveKitConfig) void kickFromRoom(liveKitConfig, state.channelId, socketId)
   if (emit) emitVoice(io)
 }
 
@@ -192,10 +197,9 @@ export function isServerMuted(accountId: string): boolean {
 
 /** Tira a conexão `socketId` da sala (moderação). Devolve o estado que ela tinha, ou undefined se não estava em sala. */
 export function kickFromVoice(io: AppServer, socketId: string): VoiceState | undefined {
-  const socket = io.sockets.sockets.get(socketId)
   const state = voice.get(socketId)
-  if (!socket || !state) return undefined
-  leaveVoice(io, socket)
+  if (!state || !users.has(socketId)) return undefined
+  leaveVoice(io, socketId)
   return state
 }
 
@@ -218,12 +222,9 @@ export async function setServerMuted(io: AppServer, accountId: string, muted: bo
 export function leaveDmVoice(io: AppServer, dmChannelId: string): void {
   let changed = false
   for (const state of voiceStates()) {
-    if (state.channelId !== dmChannelId) continue
-    const socket = io.sockets.sockets.get(state.userId)
-    if (socket) {
-      leaveVoice(io, socket, { emit: false })
-      changed = true
-    }
+    if (state.channelId !== dmChannelId || !users.has(state.userId)) continue
+    leaveVoice(io, state.userId, { emit: false })
+    changed = true
   }
   if (changed) emitVoice(io)
 }
@@ -244,10 +245,17 @@ export function clearVoiceChannel(_io: AppServer, channelId: string): void {
 
 export const voiceModule: ServerModule = {
   /** Silêncios guardados no banco (B6): valem desde a primeira entrada depois de o servidor subir. */
-  async init() {
-    serverMuted.clear()
-    for (const accountId of await listServerMutes()) serverMuted.add(accountId)
+  async init(io) {
+    const fromDb = new Set(await listServerMutes())
+    for (const accountId of [...serverMuted]) if (!fromDb.has(accountId)) serverMuted.delete(accountId)
+    for (const accountId of fromDb) serverMuted.add(accountId)
     onTimeoutsChange((io) => applyVoiceAccess(io, accessSnapshot()))
+    // conexões de uma instância que sumiu saíram da lista: todo mundo recebe a lista nova (uma instância só)
+    onPurge((dropped) => {
+      const ids = dropped.get('voice:state')
+      if (!ids?.length) return
+      void once(`purge-voice:${ids.sort().join()}`).then((mine) => mine && emitVoice(io))
+    })
   },
 
   socket(io, socket) {
@@ -274,7 +282,7 @@ export const voiceModule: ServerModule = {
         const credentials = await createVoiceCredentials(liveKitConfig, user, channel.id, permissions)
         if (!socket.connected) return
         // Trocar de sala: sai da anterior (inclusive no LiveKit) antes de entrar na nova.
-        if (voice.get(socket.id)?.channelId !== channel.id) leaveVoice(io, socket)
+        if (voice.get(socket.id)?.channelId !== channel.id) leaveVoice(io, socket.id)
         voice.set(socket.id, {
           userId: socket.id,
           channelId: channel.id,
@@ -293,7 +301,7 @@ export const voiceModule: ServerModule = {
       })
     })
 
-    socket.on('voice:leave', () => leaveVoice(io, socket))
+    socket.on('voice:leave', () => leaveVoice(io, socket.id))
 
     socket.on('voice:update', (payload) => {
       const state = voice.get(socket.id)
@@ -303,8 +311,7 @@ export const voiceModule: ServerModule = {
       // pessoa e não pode ficar valendo depois que o moderador tirar o silêncio.
       if (canSpeak) selfMuted.set(socket.id, !!payload?.muted)
       // quem não pode falar continua aparecendo silenciado
-      state.muted = !!payload?.muted || !canSpeak
-      state.deafened = !!payload?.deafened
+      voice.set(socket.id, { ...state, muted: !!payload?.muted || !canSpeak, deafened: !!payload?.deafened })
       emitVoice(io)
     })
 
@@ -313,7 +320,7 @@ export const voiceModule: ServerModule = {
       if (!state || typeof sharing !== 'boolean' || state.sharing === sharing) return
       // sem `share` não aparece "ao vivo" (o LiveKit também não aceita a tela)
       if (sharing && published.get(socket.id)?.canShare === false) return
-      state.sharing = sharing
+      voice.set(socket.id, { ...state, sharing })
       if (!sharing) {
         screenPreviews.delete(socket.id)
         forgetScreen(socket.id)
@@ -349,6 +356,6 @@ export const voiceModule: ServerModule = {
       })
     })
 
-    socket.on('disconnect', () => leaveVoice(io, socket))
+    socket.on('disconnect', () => leaveVoice(io, socket.id))
   }
 }

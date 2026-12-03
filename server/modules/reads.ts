@@ -1,6 +1,6 @@
 import type { ChannelRead, ChannelReadResult } from '../../src/shared/types'
 import { allowed, currentAccess, visibleChannels } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { accountRoom, guard, type AppServer, type AppSocket, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { listChannels } from '../repo/channels'
 import { listDms } from '../repo/dms'
@@ -15,9 +15,7 @@ async function readableChannelIds(accountId: string): Promise<string[]> {
 }
 
 function syncOtherWindows(io: AppServer, reader: AppSocket, accountId: string, read: ChannelRead): void {
-  for (const other of io.sockets.sockets.values()) {
-    if (other.id !== reader.id && other.data.user?.accountId === accountId) other.emit('channel:read-sync', read)
-  }
+  io.to(accountRoom(accountId)).except(reader.id).emit('channel:read-sync', read)
 }
 
 export const readsModule: ServerModule = {

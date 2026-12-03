@@ -3,7 +3,8 @@
  * desligar e o tempo limite. O áudio é a sala de voz da própria conversa (`voice:join` com o id
  * do canal `dm`, em `server/modules/voice.ts`). Contrato em `src/shared/types/calls.ts`; skill `concord-calls`.
  *
- * Em memória (uma chamada por conversa e por pessoa): reiniciar o servidor encerra todas.
+ * Em memória (uma chamada por conversa e por pessoa), compartilhada entre instâncias (`server/cluster.ts`): o
+ * prazo fica na chamada (`deadline`), cada instância arma o próprio timer e `once` escolhe quem encerra.
  */
 import {
   CALL_RING_MS,
@@ -13,21 +14,27 @@ import {
   type OkResult
 } from '../../src/shared/types'
 import { allowed, dmMembersOf } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { once, SharedMap } from '../cluster'
+import { guard, users, type AppServer, type AppSocket, type ServerModule } from '../context'
 import { liveKitConfig } from '../livekit'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { emitToAccount } from './friends'
 import { leaveDmVoice, onVoiceRoomsChange, voiceSocketsIn } from './voice'
 
 interface Call extends CallInfo {
-  /** tempo limite: tocando sem resposta, ou atendida e ninguém entrou na sala */
-  timer: ReturnType<typeof setTimeout> | null
+  /** tempo limite (ms): tocando sem resposta, ou atendida e ninguém entrou na sala; null = sem prazo */
+  deadline: number | null
+  /** como a chamada acaba se o prazo vencer */
+  deadlineReason: CallEndReason | null
   /** alguém já esteve na sala da conversa depois de atender (para saber quando "os dois saíram") */
   joined: boolean
 }
 
 /** canal `dm` → chamada em andamento */
-const calls = new Map<string, Call>()
+const calls = new SharedMap<Call>('calls', { scope: 'global' })
+/** timers locais do prazo de cada chamada */
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
+let ioRef: AppServer | null = null
 
 /** Tempo de toque; `CALL_RING_MS` no ambiente encurta nos testes. */
 function ringTimeout(): number {
@@ -59,10 +66,36 @@ function emitBoth(io: AppServer, call: Call): void {
   emitToAccount(io, call.calleeId, 'call:updated', payload)
 }
 
+/** (Re)arma o timer local conforme o prazo gravado na chamada. */
+function schedule(io: AppServer, channelId: string): void {
+  clearTimeout(timers.get(channelId))
+  timers.delete(channelId)
+  const call = calls.get(channelId)
+  if (!call?.deadline || !call.deadlineReason) return
+  const { deadline, deadlineReason } = call
+  const timer = setTimeout(
+    () =>
+      void guard('call:timeout', async () => {
+        if (calls.get(channelId)?.deadline !== deadline || !(await once(`call-end:${channelId}:${deadline}`))) return
+        endCall(io, channelId, deadlineReason)
+      }),
+    Math.max(0, deadline - Date.now())
+  )
+  timer.unref?.()
+  timers.set(channelId, timer)
+}
+
+calls.onRemoteChange((channelId) => {
+  if (ioRef) schedule(ioRef, channelId)
+})
+
+function save(io: AppServer, call: Call): void {
+  calls.set(call.channelId, call)
+  schedule(io, call.channelId)
+}
+
 function arm(io: AppServer, call: Call, reason: CallEndReason): void {
-  if (call.timer) clearTimeout(call.timer)
-  call.timer = setTimeout(() => endCall(io, call.channelId, reason), ringTimeout())
-  call.timer.unref?.()
+  save(io, { ...call, deadline: Date.now() + ringTimeout(), deadlineReason: reason })
 }
 
 /**
@@ -73,7 +106,7 @@ export function endCall(io: AppServer, channelId: string, reason: CallEndReason)
   const call = calls.get(channelId)
   if (!call) return
   calls.delete(channelId)
-  if (call.timer) clearTimeout(call.timer)
+  schedule(io, channelId)
   const ended = { channelId, callerId: call.callerId, calleeId: call.calleeId, reason }
   emitToAccount(io, call.callerId, 'call:ended', ended)
   emitToAccount(io, call.calleeId, 'call:ended', ended)
@@ -86,9 +119,7 @@ function watchRooms(io: AppServer): void {
     if (call.status !== 'active') continue
     const someone = voiceSocketsIn(call.channelId).length > 0
     if (someone && !call.joined) {
-      call.joined = true
-      if (call.timer) clearTimeout(call.timer)
-      call.timer = null
+      save(io, { ...call, joined: true, deadline: null, deadlineReason: null })
     } else if (!someone && call.joined) {
       endCall(io, call.channelId, 'ended')
     }
@@ -106,7 +137,8 @@ function otherMember(channelId: unknown, accountId: string): string | null {
 }
 
 export const callsModule: ServerModule = {
-  init() {
+  init(io) {
+    ioRef = io
     if (watching) return
     watching = true
     onVoiceRoomsChange(watchRooms)
@@ -136,10 +168,10 @@ export const callsModule: ServerModule = {
           calleeId: other,
           status: 'ringing',
           since: Date.now(),
-          timer: null,
+          deadline: null,
+          deadlineReason: null,
           joined: false
         }
-        calls.set(channelId, call)
         arm(io, call, 'missed')
         emitBoth(io, call)
         ack({ ok: true, call: info(call) })
@@ -153,13 +185,12 @@ export const callsModule: ServerModule = {
       if (!id || !call || call.calleeId !== id || call.status !== 'ringing') {
         return ack(fail('Essa chamada não está tocando'))
       }
-      call.status = 'active'
-      call.since = Date.now()
+      const active: Call = { ...call, status: 'active', since: Date.now() }
       // atendeu e ninguém entrou na sala a tempo: encerra (ex.: o app fechou no meio)
-      arm(io, call, 'ended')
-      emitBoth(io, call)
+      arm(io, active, 'ended')
+      emitBoth(io, active)
       watchRooms(io) // quem ligou já está na sala
-      ack({ ok: true, call: info(call) } satisfies CallResult)
+      ack({ ok: true, call: info(active) } satisfies CallResult)
     })
 
     const finish =
@@ -200,7 +231,7 @@ export const callsModule: ServerModule = {
     // Saiu de todas as conexões enquanto tocava: quem ligou desistiu; quem recebe perdeu a chamada.
     socket.on('disconnect', () => {
       const id = me()
-      if (!id || stillOnline(io, socket, id)) return
+      if (!id || stillOnline(socket, id)) return
       for (const call of [...calls.values()]) {
         if (call.status !== 'ringing') continue
         if (call.callerId === id) endCall(io, call.channelId, 'cancelled')
@@ -210,9 +241,8 @@ export const callsModule: ServerModule = {
   }
 }
 
-function stillOnline(io: AppServer, socket: AppSocket, accountId: string): boolean {
-  for (const s of io.sockets.sockets.values()) {
-    if (s.id !== socket.id && s.data.user?.accountId === accountId) return true
-  }
+/** A conta tem outra conexão aberta (em qualquer instância)? */
+function stillOnline(socket: AppSocket, accountId: string): boolean {
+  for (const [socketId, user] of users) if (socketId !== socket.id && user.accountId === accountId) return true
   return false
 }

@@ -6,7 +6,7 @@ import {
   type OkResult
 } from '../../src/shared/types'
 import { allowed, currentAccess, visibleChannels } from '../access'
-import { guard, type AppServer, type AppSocket, type ServerModule } from '../context'
+import { accountRoom, guard, onlineAccounts, type AppServer, type AppSocket, type ServerModule } from '../context'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { recordAudit } from '../repo/audit'
 import {
@@ -25,15 +25,13 @@ const NO_CATEGORY = 'Essa categoria não existe'
 
 async function emitLayout(io: AppServer): Promise<void> {
   const [access, categories, channels] = await Promise.all([currentAccess(), listCategories(), listChannels()])
-  for (const socket of io.sockets.sockets.values()) {
-    const user = socket.data.user
-    if (!user) continue
-    const visible = visibleChannels(access, user.accountId, channels).map((c) => ({
+  for (const accountId of onlineAccounts()) {
+    const visible = visibleChannels(access, accountId, channels).map((c) => ({
       id: c.id,
       categoryId: c.categoryId ?? null,
       position: c.position ?? 0
     }))
-    socket.emit('channels:layout', { categories, channels: visible })
+    io.to(accountRoom(accountId)).emit('channels:layout', { categories, channels: visible })
   }
 }
 

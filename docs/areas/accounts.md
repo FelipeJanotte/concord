@@ -108,7 +108,7 @@ Erros vindos do IPC chegam com o prefixo `Error invoking remote method ...: Erro
 
 - O renderer reduz a imagem (`fileToAvatarDataUrl`) e manda um **data URL** no `account:update`
   (`avatar`: string = trocar, `null` = remover, ausente = manter). `maxHttpBufferSize` do Socket.IO é 1 MB.
-- O servidor só aceita `image/png|jpeg|webp|gif` até `AVATAR_MAX_BYTES`, salva em `DATA_DIR/avatars/<accountId>`
+- O servidor só aceita `image/png|jpeg|webp|gif` até `AVATAR_MAX_BYTES`, salva no `avatarStorage` (`DATA_DIR/avatars/<accountId>`, ou `avatars/<accountId>` no Vercel Blob)
   e incrementa `avatarVersion`.
 - `GET /avatars/<accountId>` serve com o content-type salvo, `nosniff` e cache longo. O `User.avatarUrl` é só o
   caminho (`/avatars/<id>?v=<versão>`); o cliente monta o endereço com `resolveAvatarUrl(path, serverUrl)`.

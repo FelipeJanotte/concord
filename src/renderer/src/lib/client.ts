@@ -24,10 +24,10 @@ import { bindSoundsEvents, loadSounds } from './actions/sounds'
 import { bindMusicEvents } from './actions/music'
 import { bindPlaylistsEvents } from './actions/playlists'
 import { bindPokemonEvents } from './actions/pokemon'
-import { bindVoiceEvents, OUT_OF_VOICE } from './actions/voice'
+import { bindVoiceEvents, joinVoice, OUT_OF_VOICE } from './actions/voice'
 import { clearAllDrafts } from './actions/uploads'
 import { loadAudioPreferences } from './actions/devices'
-import { baseUrl, get, getSocket, notify, SERVER_KEY, set, setSocket, TOKEN_KEY, type AppSocket } from './core'
+import { baseUrl, get, getSocket, notify, SERVER_KEY, set, setSocket, socketTarget, TOKEN_KEY, type AppSocket } from './core'
 import { defaultServerUrl } from './default-server'
 import { voice } from './voice'
 
@@ -107,12 +107,21 @@ export function logout(): void {
 
 const RETRY_REFUSED_CONNECTION_MS = 3000
 
+/**
+ * Sala de voz em que estava quando a conexão caiu: volta para ela sozinho depois do `hello`. Na Vercel o servidor
+ * derruba o WebSocket no tempo máximo da função (`docs/areas/deploy.md`), então a queda é rotina e não pode tirar
+ * ninguém da voz (fica só um corte de um ou dois segundos no áudio).
+ */
+let rejoinAfterReconnect: string | null = null
+
 export function connect(url: string, token: string): Promise<void> {
   const { restoring } = get()
   disconnect()
   set({ status: 'connecting', serverUrl: url, restoring })
 
-  const s: AppSocket = io(url, {
+  const target = socketTarget(url)
+  const s: AppSocket = io(target.origin, {
+    path: target.path,
     transports: ['websocket'],
     reconnectionDelayMax: 5000,
     timeout: 8000,
@@ -174,6 +183,9 @@ export function connect(url: string, token: string): Promise<void> {
           view: keep
         })
         if (keep?.kind === 'text') void loadHistory(keep.channelId)
+        const rejoin = rejoinAfterReconnect
+        rejoinAfterReconnect = null
+        if (rejoin) void joinVoice(rejoin, { show: false })
         void loadFriendsAndDms().catch(() => {})
         void loadReads().catch(() => {})
         void loadPreferences().catch(() => {})
@@ -205,6 +217,7 @@ export function connect(url: string, token: string): Promise<void> {
 
     s.on('disconnect', () => {
       if (getSocket() !== s) return
+      rejoinAfterReconnect = get().myVoiceChannelId ?? rejoinAfterReconnect
       voice.teardown()
       set({ status: 'reconnecting', ...OUT_OF_VOICE })
     })
@@ -213,6 +226,7 @@ export function connect(url: string, token: string): Promise<void> {
 
 export function disconnect(): void {
   const s = getSocket()
+  rejoinAfterReconnect = null
   setSocket(null)
   voice.teardown()
   voice.setSocket(null)

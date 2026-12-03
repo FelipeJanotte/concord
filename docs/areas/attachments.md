@@ -10,7 +10,7 @@ aparecem no chat; o resto vira um cartão de download.
 |---|---|
 | `src/shared/types/attachment.ts` | Contrato: `Attachment`, `UploadResult`, limites (`ATTACHMENT_MAX_BYTES`, `ATTACHMENTS_PER_MESSAGE`, `ATTACHMENT_NAME_MAX`), `INLINE_IMAGE_TYPES`, `isInlineImage()`. |
 | `server/modules/uploads.ts` | Rotas `POST /uploads` e `GET /files/<id>/<nome>`, `cleanFileName()`, limpeza (`sweepUnattached`, `sweepOrphanFiles`) no `init()`. |
-| `server/storage/index.ts` | Interface `FileStorage` (`save`, `open`, `remove`, `list`) e `diskStorage(dir)` em `DATA_DIR/uploads/<id>`. |
+| `server/storage/index.ts` | Interface `FileStorage` (`save`, `open`, `remove`, `list`), `diskStorage(dir)` em `DATA_DIR/uploads/<id>` e `fileStorage(pasta, dir)`, que usa o Vercel Blob (`storage/blob.ts`, `uploads/<id>` no store privado) quando há `BLOB_STORE_ID` ou `BLOB_READ_WRITE_TOKEN`. |
 | `server/storage/sniff.ts` | `sniffImage(head)`: tipo e dimensões da imagem pelos primeiros bytes. |
 | `server/repo/attachments.ts` | Registro no banco: `insertAttachment`, `findPublishedAttachment`, `attachmentsByMessage`, `attachmentIdsInChannel`, `deleteStaleUnattached`, `existingAttachmentIds`. |
 | `server/db/schema/attachments.ts` | Tabela `attachments` (`message_id` null = solto; `position` = ordem na mensagem; `check` de tamanho e nome). |
@@ -78,8 +78,9 @@ app: PendingUpload 'done' ─► Enter ─► sendMessage espera não haver 'upl
 - **Limpeza:** anexo solto há mais de `UPLOAD_ORPHAN_TTL_MS` (1 h) é apagado a cada `UPLOAD_SWEEP_INTERVAL_MS`
   (10 min). No boot, arquivos em disco sem registro no banco são apagados. Apagar o canal apaga os arquivos das
   mensagens dele (`attachmentIdsInChannel` em `server/modules/channels.ts`).
-- **Trocar o disco por S3/R2/MinIO:** implemente `FileStorage` e troque o `storage` exportado; o resto do servidor
-  só usa a interface. Ids que não são uuid nunca viram caminho de arquivo (`isUuid`).
+- **Outro storage (S3/R2/MinIO):** implemente `FileStorage` como o `blob.ts` e escolha em `fileStorage`; o resto do
+  servidor só usa a interface. **Na Vercel** a função recusa corpo acima de 4,5 MB, então anexos maiores falham até o
+  envio ir direto do app para o Blob (`docs/areas/deploy.md`). Ids que não são uuid nunca viram caminho de arquivo (`isUuid`).
 - **App:** o rascunho é por canal e sobrevive à troca de canal; `clearAllDrafts` no logout; envio cancelado
   (remover a prévia) aborta o XHR. Prévia de imagem usa `blob:` URL (revogada ao remover/enviar).
 

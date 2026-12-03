@@ -1,9 +1,13 @@
+import { join } from 'path'
 import { describe, expect, it, vi } from 'vitest'
 import type { MigrationFs, MigrationWindow } from './migration'
 
 vi.mock('electron', () => ({ app: {} }))
 
 const { exportMigrationFile, pickConcordEntries, watchMigration } = await import('./migration')
+
+// o código usa path.join: no Windows o caminho sai com \, então o esperado também
+const TARGET = join('/data', 'migrate.json')
 
 function memoryFs(): MigrationFs & { files: Map<string, string>; calls: string[] } {
   const files = new Map<string, string>()
@@ -41,13 +45,13 @@ describe('exportMigrationFile', () => {
   it('grava migrate.json no formato versionado, pelo arquivo temporário e renomeando', async () => {
     const fs = memoryFs()
     await exportMigrationFile({ fs, userDataDir: '/data', pairs: { 'concord:a': '1', b: '2' }, now: new Date('2026-01-02T03:04:05.000Z'), log: vi.fn() })
-    expect([...fs.files.keys()]).toEqual(['/data/migrate.json'])
-    expect(JSON.parse(fs.files.get('/data/migrate.json') ?? '')).toEqual({
+    expect([...fs.files.keys()]).toEqual([TARGET])
+    expect(JSON.parse(fs.files.get(TARGET) ?? '')).toEqual({
       version: 1,
       exportedAt: '2026-01-02T03:04:05.000Z',
       entries: { 'concord:a': '1' }
     })
-    expect(fs.calls).toEqual(['write /data/migrate.json.tmp', 'rename /data/migrate.json.tmp /data/migrate.json'])
+    expect(fs.calls).toEqual([`write ${TARGET}.tmp`, `rename ${TARGET}.tmp ${TARGET}`])
   })
 
   it('falha ao gravar: loga e não lança', async () => {
@@ -64,13 +68,13 @@ describe('exportMigrationFile', () => {
 describe('exportMigrationFile com rename que falha', () => {
   it('loga o erro e deixa o migrate.json anterior intacto', async () => {
     const fs = memoryFs()
-    fs.files.set('/data/migrate.json', 'anterior')
+    fs.files.set(TARGET, 'anterior')
     fs.rename = async () => {
       throw new Error('arquivo em uso')
     }
     const log = vi.fn()
     await exportMigrationFile({ fs, userDataDir: '/data', pairs: { 'concord:a': '1' }, now: new Date(), log })
-    expect(fs.files.get('/data/migrate.json')).toBe('anterior')
+    expect(fs.files.get(TARGET)).toBe('anterior')
     expect(log).toHaveBeenCalledWith('[migração] não exportou as preferências:', expect.objectContaining({ message: 'arquivo em uso' }))
   })
 })
@@ -107,7 +111,7 @@ function watched(readLocalStorage: () => Promise<unknown>) {
   const log = vi.fn()
   const win = fakeWindow(readLocalStorage)
   watchMigration({ window: win.window, fs, userDataDir: '/data', now: () => new Date('2026-01-02T03:04:05.000Z'), log })
-  const entries = (): unknown => JSON.parse(fs.files.get('/data/migrate.json') ?? 'null')?.entries
+  const entries = (): unknown => JSON.parse(fs.files.get(TARGET) ?? 'null')?.entries
   return { fs, log, win, entries }
 }
 
@@ -115,7 +119,7 @@ describe('watchMigration', () => {
   it('ao carregar a página grava as chaves concord: do localStorage', async () => {
     const { win, entries, fs } = watched(async () => ({ 'concord:a': '1', other: '2' }))
     win.load()
-    await vi.waitFor(() => expect(fs.files.has('/data/migrate.json')).toBe(true))
+    await vi.waitFor(() => expect(fs.files.has(TARGET)).toBe(true))
     expect(entries()).toEqual({ 'concord:a': '1' })
     expect(win.closes).toEqual([])
   })

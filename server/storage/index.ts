@@ -1,7 +1,8 @@
 /**
- * Onde ficam os bytes dos anexos. Hoje em disco (`DATA_DIR/uploads/<id>`).
- * Para usar S3/R2/MinIO depois, implemente `FileStorage` e troque `storage`;
- * o resto do servidor só usa esta interface.
+ * Onde ficam os bytes dos arquivos (anexos, sons, fotos de perfil, imagens de prévia de link).
+ * Em disco (`DATA_DIR/<pasta>/<id>`) no dev e no Docker; no Vercel Blob quando o projeto tem um store ligado
+ * (`BLOB_STORE_ID` ou `BLOB_READ_WRITE_TOKEN`), que é o caso na Vercel (`storage/blob.ts`).
+ * O resto do servidor só usa a interface `FileStorage`.
  */
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
@@ -10,6 +11,7 @@ import type { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { UPLOAD_DIR } from '../config'
 import { isUuid } from '../repo/util'
+import { blobStorage } from './blob'
 
 export interface FileStorage {
   /** Grava tudo o que vier de `data`. Se `data` falhar, nada fica salvo. */
@@ -19,7 +21,15 @@ export interface FileStorage {
   remove(id: string): Promise<void>
   /** Todos os ids guardados (para achar arquivos sem registro no banco). */
   list(): Promise<string[]>
+  /**
+   * Ids gravados antes de `cutoff` (ms). As limpezas de órfãos usam isto com uma folga: com várias instâncias, um
+   * arquivo recém-gravado pode ainda não ter registro no banco (o envio está no meio, em outra instância).
+   */
+  listSavedBefore(cutoff: number): Promise<string[]>
 }
+
+/** Folga das limpezas de órfãos: arquivo mais novo que isto nunca é tratado como órfão. */
+export const ORPHAN_GRACE_MS = 10 * 60 * 1000
 
 export function diskStorage(dir: string): FileStorage {
   const path = (id: string): string => {
@@ -62,8 +72,27 @@ export function diskStorage(dir: string): FileStorage {
       } catch {
         return []
       }
+    },
+
+    async listSavedBefore(cutoff) {
+      const old: string[] = []
+      for (const id of await this.list()) {
+        const info = await stat(path(id)).catch(() => null)
+        if (info && info.mtimeMs < cutoff) old.push(id)
+      }
+      return old
     }
   }
 }
 
-export const storage: FileStorage = diskStorage(UPLOAD_DIR)
+/** Tem store do Vercel Blob configurado? */
+export function usesBlob(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!(env.BLOB_STORE_ID?.trim() || env.BLOB_READ_WRITE_TOKEN?.trim())
+}
+
+/** Storage de um tipo de arquivo: pasta `folder` no Blob, ou o diretório `dir` no disco. */
+export function fileStorage(folder: string, dir: string, env: NodeJS.ProcessEnv = process.env): FileStorage {
+  return usesBlob(env) ? blobStorage(folder) : diskStorage(dir)
+}
+
+export const storage: FileStorage = fileStorage('uploads', UPLOAD_DIR)

@@ -59,4 +59,12 @@ describe('diskStorage', () => {
     await diskStorage(join(dir, 'uploads')).save(randomUUID(), Readable.from(['y']))
     expect((await storage.list()).length).toBe(2)
   })
+
+  it('listSavedBefore: só os gravados antes do corte (folga das limpezas de órfãos)', async () => {
+    const fresh = diskStorage(join(dir, 'corte'))
+    const id = randomUUID()
+    await fresh.save(id, Readable.from(['x']))
+    expect(await fresh.listSavedBefore(Date.now() - 60_000)).toEqual([])
+    expect(await fresh.listSavedBefore(Date.now() + 60_000)).toEqual([id])
+  })
 })

@@ -21,7 +21,7 @@ import {
 } from '../../src/shared/types'
 import { accountFromToken } from '../auth'
 import { UPLOAD_ORPHAN_TTL_MS, UPLOAD_SWEEP_INTERVAL_MS } from '../config'
-import type { ServerModule } from '../context'
+import { guard, scheduledSweeps, type ServerModule } from '../context'
 import { allowed } from '../access'
 import { FILE_URL_TTL_MS, verifyFileQuery } from '../files-signing'
 import { discardBody, sendJson } from '../http'
@@ -32,7 +32,7 @@ import {
   findPublishedAttachment,
   insertAttachment
 } from '../repo/attachments'
-import { storage } from '../storage'
+import { ORPHAN_GRACE_MS, storage } from '../storage'
 import { sniffImage } from '../storage/sniff'
 
 /** Quantos bytes do começo guardamos para descobrir o tipo e as dimensões da imagem. */
@@ -201,13 +201,21 @@ export async function sweepUnattached(now = Date.now()): Promise<number> {
   return ids.length
 }
 
-/** Apaga do storage arquivos que não têm registro no banco (ex.: queda no meio de um envio). */
-export async function sweepOrphanFiles(): Promise<number> {
-  const files = await storage.list()
+/**
+ * Apaga do storage arquivos que não têm registro no banco (ex.: queda no meio de um envio). Só os mais velhos que
+ * `ORPHAN_GRACE_MS`: com várias instâncias pode haver um envio no meio, já gravado e ainda sem registro.
+ */
+export async function sweepOrphanFiles(now = Date.now()): Promise<number> {
+  const files = await storage.listSavedBefore(now - ORPHAN_GRACE_MS)
   const known = await existingAttachmentIds(files)
   const orphans = files.filter((id) => !known.has(id))
   for (const id of orphans) await storage.remove(id)
   return orphans.length
+}
+
+async function sweepUnattachedAndLog(): Promise<void> {
+  const n = await sweepUnattached()
+  if (n) console.log(`[uploads] ${n} anexo(s) não usado(s) apagado(s)`)
 }
 
 export const uploadsModule: ServerModule = {
@@ -225,15 +233,15 @@ export const uploadsModule: ServerModule = {
   },
 
   async init() {
+    // Na Vercel quem limpa é o agendamento (`sweep`, `vercel.json`): as instâncias sobem e somem o tempo todo.
+    if (scheduledSweeps()) return
+    await uploadsModule.sweep!()
+    setInterval(() => void guard('uploads:sweep', () => sweepUnattachedAndLog()), UPLOAD_SWEEP_INTERVAL_MS).unref()
+  },
+
+  async sweep() {
     const orphans = await sweepOrphanFiles()
     if (orphans) console.log(`[uploads] ${orphans} arquivo(s) sem registro apagado(s)`)
-    const sweep = (): void => {
-      sweepUnattached().then(
-        (n) => n && console.log(`[uploads] ${n} anexo(s) não usado(s) apagado(s)`),
-        (err) => console.error('[uploads] limpeza falhou:', err)
-      )
-    }
-    sweep()
-    setInterval(sweep, UPLOAD_SWEEP_INTERVAL_MS).unref()
+    await sweepUnattachedAndLog()
   }
 }

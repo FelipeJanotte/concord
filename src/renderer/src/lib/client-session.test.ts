@@ -82,6 +82,32 @@ describe('reconexão', () => {
     expect(fake.connectCalls).toBe(1)
   })
 
+  it('caiu estando numa sala de voz: depois do hello pede para voltar à mesma sala', async () => {
+    // o jsdom não tem microfone: o VoiceClient avisa no console e entra "só ouvindo" (não é o que este teste olha)
+    const quiet = [vi.spyOn(console, 'warn').mockImplementation(() => {}), vi.spyOn(console, 'error').mockImplementation(() => {})]
+    const done = connect('http://localhost:3001', 'token-salvo')
+    serverAccepts()
+    await done
+    useApp.setState({ myVoiceChannelId: 'sala-1' })
+    raw('disconnect', 'transport close')
+    expect(useApp.getState().myVoiceChannelId).toBeNull()
+    expect(fake.sent('voice:join')).toEqual([])
+    serverAccepts()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.sent('voice:join').map(([p]) => (p as { channelId: string }).channelId)).toEqual(['sala-1'])
+    for (const spy of quiet) spy.mockRestore()
+  })
+
+  it('caiu fora da voz, ou saiu pelo logout: não entra em sala nenhuma ao voltar', async () => {
+    const done = connect('http://localhost:3001', 'token-salvo')
+    serverAccepts()
+    await done
+    raw('disconnect', 'transport close')
+    serverAccepts()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.sent('voice:join')).toEqual([])
+  })
+
   it('a retentativa manual não roda quando o próprio socket.io já vai reconectar', async () => {
     void restoreSession()
     fake.active = true

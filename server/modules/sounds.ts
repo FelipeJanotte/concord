@@ -24,20 +24,21 @@ import {
 import { allowed } from '../access'
 import { accountFromToken } from '../auth'
 import { SOUND_DIR, SOUNDS_PER_ACCOUNT, SOUNDS_TOTAL } from '../config'
-import { guard, type AppServer, type ServerModule } from '../context'
+import { SharedMap } from '../cluster'
+import { accountRoom, guard, onlineAccounts, type AppServer, type ServerModule } from '../context'
 import { FILE_URL_TTL_MS, signResourceUrl, verifyFileQuery } from '../files-signing'
 import { discardBody, sendJson } from '../http'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { countSounds, deleteSound, findSound, insertSound, listSounds } from '../repo/sounds'
 import { DuplicateError } from '../repo/util'
-import { diskStorage } from '../storage'
+import { fileStorage } from '../storage'
 import { audioDurationMs, sniffAudio } from '../storage/audio'
 import { isServerMuted, voiceChannelOf, voiceSocketsIn } from './voice'
 
-export const soundStorage = diskStorage(SOUND_DIR)
+export const soundStorage = fileStorage('sounds', SOUND_DIR)
 
 /** conta → até quando o som que ela tocou ainda está tocando (ms) */
-const playingUntil = new Map<string, number>()
+const playingUntil = new SharedMap<number>('sounds:playing-until', { scope: 'global' })
 
 const signSound = (sound: Sound, accountId: string): Sound => ({
   ...sound,
@@ -143,10 +144,7 @@ async function handleUpload(io: AppServer, req: IncomingMessage, res: ServerResp
   }
 
   // todos ficam sabendo (cada um com o link assinado para si)
-  for (const socket of io.sockets.sockets.values()) {
-    const user = socket.data.user
-    if (user) socket.emit('sound:created', signSound(stored.sound, user.accountId))
-  }
+  for (const accountId of onlineAccounts()) io.to(accountRoom(accountId)).emit('sound:created', signSound(stored.sound, accountId))
   reply(res, 200, { ok: true, sound: signSound(stored.sound, account.id) })
 }
 

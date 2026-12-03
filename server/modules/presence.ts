@@ -5,6 +5,7 @@
 import { accessFor, isActivityStatus, presenceStatus, type PresenceStatus, type User } from '../../src/shared/types'
 import { activeCustomStatus } from '../../src/shared/profile'
 import { avatarUrl, findAccount, publicProfile, toAccountInfo } from '../auth'
+import { once, onPurge, SharedSet } from '../cluster'
 import { guard, users, type AppServer, type ServerModule } from '../context'
 import { limiters } from '../middleware/rate-limit'
 import { listCategories } from '../repo/categories'
@@ -15,8 +16,9 @@ import { currentAccess, visibleChannels } from '../access'
 import { announcePresence, isOnline } from './friends'
 import { voiceStatesFor } from './voice'
 
-const idleConnections = new Set<string>()
-const doNotDisturbAccounts = new Set<string>()
+/** conexões ausentes (socket.id) e contas em Não perturbe; compartilhados entre instâncias (`server/cluster.ts`) */
+const idleConnections = new SharedSet('presence:idle', { scope: 'connection' })
+const doNotDisturbAccounts = new SharedSet('presence:dnd', { scope: 'global' })
 
 function userFor(socketId: string, a: Account): User {
   return { id: socketId, accountId: a.id, name: a.name, tag: a.tag, color: a.color, avatarUrl: avatarUrl(a), ...publicProfile(a) }
@@ -57,6 +59,21 @@ export function setDoNotDisturb(io: AppServer, accountId: string, on: boolean): 
 }
 
 export const presenceModule: ServerModule = {
+  init(io) {
+    // outra instância mudou um usuário desta (ex.: perfil): o `socket.data.user` local acompanha
+    users.onRemoteChange((socketId) => {
+      const socket = io.sockets.sockets.get(socketId)
+      const user = users.get(socketId)
+      if (socket && user) socket.data.user = user
+    })
+    // conexões de uma instância que sumiu sem rodar o `disconnect`: os apps tiram da lista (uma instância avisa)
+    onPurge((dropped) => {
+      for (const socketId of dropped.get('users') ?? []) {
+        void once(`purge-user:${socketId}`).then((mine) => mine && io.emit('user:left', socketId))
+      }
+    })
+  },
+
   socket(io, socket) {
     socket.on('hello', (ack) => {
       if (typeof ack !== 'function') return

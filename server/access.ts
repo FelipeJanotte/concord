@@ -3,7 +3,8 @@
  * mais as verificações usadas pelos módulos. A regra de cálculo é a do contrato
  * (`can` em src/shared/types/permissions.ts), a mesma que a tela usa.
  *
- * O cache é recarregado do banco depois de cada mudança (um único processo).
+ * O cache é recarregado do banco depois de cada mudança; com várias instâncias (`server/cluster.ts`) quem mudou
+ * avisa as outras, que recarregam também (`access:reload`, `access:dm`).
  */
 import {
   can,
@@ -14,7 +15,8 @@ import {
   type Permission,
   type ServerToClientEvents
 } from '../src/shared/types'
-import type { AppServer } from './context'
+import { broadcast, onBroadcast } from './cluster'
+import { onlineAccounts, accountRoom, type AppServer } from './context'
 import { listDmMembers } from './repo/dms'
 import { blockedBetween } from './repo/friends'
 import { ensureEveryoneRole, loadAccess } from './repo/permissions'
@@ -43,10 +45,22 @@ export async function reloadDms(): Promise<void> {
   for (const [channelId, [a, b]] of byChannel) if (a && b) dmMembers.set(channelId, [a, b])
 }
 
-/** Registra uma conversa recém-criada no cache. */
+/** Registra uma conversa recém-criada no cache (aqui e nas outras instâncias). */
 export function rememberDm(channelId: string, a: string, b: string): void {
   dmMembers.set(channelId, [a, b])
+  broadcast('access:dm', { channelId, a, b })
 }
+
+onBroadcast('access:dm', (data) => {
+  const { channelId, a, b } = data as { channelId: string; a: string; b: string }
+  dmMembers.set(channelId, [a, b])
+})
+onBroadcast('access:reload', () => {
+  void loadAccess().then(
+    (next) => (state = next),
+    (err) => console.error('[access] recarregar:', err)
+  )
+})
 
 /** As duas contas da conversa (ou undefined se o canal não é um DM). */
 export function dmMembersOf(channelId: string): readonly [string, string] | undefined {
@@ -64,6 +78,7 @@ async function allowedInDm(members: readonly [string, string], accountId: string
 
 export async function reloadAccess(): Promise<AccessState> {
   state = await loadAccess()
+  broadcast('access:reload')
   return state
 }
 
@@ -111,11 +126,12 @@ export async function emitToViewers<E extends Event>(
   const access = await currentAccess()
   const dm = dmMembers.get(channelId)
   const sees = (accountId: string): boolean => (dm ? dm.includes(accountId) : can(access, accountId, 'view', channelId))
-  for (const socket of io.sockets.sockets.values()) {
-    const user = socket.data.user
-    if (!user || socket.id === exceptSocketId || !sees(user.accountId)) continue
-    const data = forAccount ? forAccount(payload, user.accountId) : payload
-    ;(socket.emit as (ev: string, data: unknown) => boolean)(event, data)
+  // por conta (sala `account:<id>`), para chegar às conexões de todas as instâncias
+  for (const accountId of onlineAccounts()) {
+    if (!sees(accountId)) continue
+    const data = forAccount ? forAccount(payload, accountId) : payload
+    const target = exceptSocketId ? io.to(accountRoom(accountId)).except(exceptSocketId) : io.to(accountRoom(accountId))
+    ;(target.emit as (ev: string, data: unknown) => boolean)(event, data)
   }
 }
 
