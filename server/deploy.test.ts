@@ -1,6 +1,6 @@
 // Hospedagem (A14): a configuração de produção é coerente entre si (compose, LiveKit, Caddy, imagem,
 // .env de exemplo) e com o que o servidor lê. Não sobe Docker: confere os arquivos.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { readLiveKitConfig } from './livekit'
@@ -93,18 +93,41 @@ describe('LiveKit, Caddy, imagem e banco', () => {
   })
 })
 
-describe('vercel.json (versão web do app)', () => {
-  const vercel = JSON.parse(read('vercel.json')) as Record<string, unknown>
+describe('vercel.json (site + servidor na Vercel)', () => {
+  type Service = Record<string, unknown> & { functions?: Record<string, { maxDuration?: number }> }
+  const vercel = JSON.parse(read('vercel.json')) as {
+    services: Record<string, Service>
+    rewrites: { source: string; destination: { service: string } }[]
+  }
+  const { web, server } = vercel.services
   const viteConfig = read('electron.vite.config.ts')
 
-  it('gera o renderer e publica out/renderer (onde o electron-vite põe a página)', () => {
-    expect(vercel.buildCommand).toBe('npx electron-vite build')
-    expect(vercel.outputDirectory).toBe('out/renderer')
+  it('o site gera o renderer e publica out/renderer (onde o electron-vite põe a página)', () => {
+    expect(web.buildCommand).toBe('npx electron-vite build')
+    expect(web.outputDirectory).toBe('out/renderer')
     expect(viteConfig).toContain("index: resolve('src/renderer/index.html')")
   })
 
-  it('não baixa o binário do Electron na instalação (o site não precisa dele)', () => {
-    expect(vercel.installCommand).toMatch(/^ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci$/)
+  it('não baixa o binário do Electron na instalação (nem o site nem o servidor precisam dele)', () => {
+    expect(web.installCommand).toMatch(/^ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci$/)
+    expect(server.installCommand).toMatch(/^ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci$/)
+  })
+
+  it('o servidor entra por server/vercel.ts, migra no build e segura o WebSocket pelo tempo máximo', () => {
+    expect(server.entrypoint).toBe('server/vercel.ts')
+    expect(existsSync(join(root, 'server/vercel.ts'))).toBe(true)
+    expect(server.buildCommand).toBe('npm run db:migrate')
+    expect(server.functions?.['server/vercel.ts']?.maxDuration).toBeGreaterThanOrEqual(300)
+  })
+
+  it('/api vai para o servidor e o resto para o site, nessa ordem', () => {
+    const order = vercel.rewrites.map((r) => [r.source, r.destination.service])
+    expect(order).toEqual([
+      ['/api', 'server'],
+      ['/api/(.*)', 'server'],
+      ['/(.*)', 'web']
+    ])
+    expect(read('server/vercel.ts')).toContain("?? '/api'")
   })
 })
 

@@ -27,7 +27,7 @@ import { bindPokemonEvents } from './actions/pokemon'
 import { bindVoiceEvents, OUT_OF_VOICE } from './actions/voice'
 import { clearAllDrafts } from './actions/uploads'
 import { loadAudioPreferences } from './actions/devices'
-import { baseUrl, get, getSocket, notify, SERVER_KEY, set, setSocket, TOKEN_KEY, type AppSocket } from './core'
+import { baseUrl, get, getSocket, notify, SERVER_KEY, set, setSocket, socketTarget, TOKEN_KEY, type AppSocket } from './core'
 import { defaultServerUrl } from './default-server'
 import { voice } from './voice'
 
@@ -112,7 +112,9 @@ export function connect(url: string, token: string): Promise<void> {
   disconnect()
   set({ status: 'connecting', serverUrl: url, restoring })
 
-  const s: AppSocket = io(url, {
+  const target = socketTarget(url)
+  const s: AppSocket = io(target.origin, {
+    path: target.path,
     transports: ['websocket'],
     reconnectionDelayMax: 5000,
     timeout: 8000,

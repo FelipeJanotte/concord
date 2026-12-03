@@ -29,18 +29,53 @@ export type DatabaseConfig =
    * Assim o app pode rodar com um usuário sem permissão de alterar tabelas
    * (veja docker/postgres/init/02-app-role.sql). Ausente = usa `url` para tudo.
    */
-  | { kind: 'postgres'; url: string; migrateUrl?: string }
+  | {
+      kind: 'postgres'
+      url: string
+      migrateUrl?: string
+      /** false = não aplica migrations ao abrir (na Vercel elas rodam no build: `npm run db:migrate`) */
+      migrate?: boolean
+      /** máximo de conexões do pool (padrão 10; na Vercel cada instância usa poucas) */
+      poolMax?: number
+    }
   /** `dir` ausente = banco só em memória (testes) */
   | { kind: 'pglite'; dir?: string }
 
 const MIGRATIONS = join(__dirname, 'migrations')
 
-/** `DATABASE_URL` definido → Postgres; senão PGlite em DATA_DIR/pgdata. */
-export function databaseConfigFromEnv(): DatabaseConfig {
-  const url = process.env.DATABASE_URL?.trim()
-  const migrateUrl = process.env.DATABASE_MIGRATE_URL?.trim()
+/**
+ * `DATABASE_URL` definido → Postgres; senão PGlite em DATA_DIR/pgdata.
+ * Na Vercel (`VERCEL` definido) o servidor não migra ao abrir: várias instâncias sobem ao mesmo tempo, então as
+ * migrations rodam uma vez no build (`server/scripts/migrate.ts`).
+ */
+export function databaseConfigFromEnv(env: NodeJS.ProcessEnv = process.env): DatabaseConfig {
+  const url = env.DATABASE_URL?.trim()
+  const migrateUrl = env.DATABASE_MIGRATE_URL?.trim()
   if (!url) return { kind: 'pglite', dir: PGLITE_DIR }
+  if (env.VERCEL) return { kind: 'postgres', url, migrate: false, poolMax: 5 }
   return migrateUrl ? { kind: 'postgres', url, migrateUrl } : { kind: 'postgres', url }
+}
+
+/**
+ * Endereço para aplicar as migrations fora do servidor: a conexão direta do Neon (`DATABASE_URL_UNPOOLED`; DDL e
+ * a trava do drizzle não passam bem pelo pooler), depois o dono do schema e por fim a conexão normal.
+ */
+export function migrationUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const key of ['DATABASE_URL_UNPOOLED', 'DATABASE_MIGRATE_URL', 'DATABASE_URL']) {
+    const value = env[key]?.trim()
+    if (value) return value
+  }
+  return null
+}
+
+/** Aplica as migrations pendentes num Postgres e fecha a conexão. */
+export async function migratePostgres(url: string): Promise<void> {
+  const owner = new Pool({ connectionString: url, max: 1 })
+  try {
+    await migratePg(drizzlePg(owner, { schema }), { migrationsFolder: MIGRATIONS })
+  } finally {
+    await owner.end()
+  }
 }
 
 let current: {
@@ -77,19 +112,13 @@ export async function openDatabase(config: DatabaseConfig): Promise<void> {
   if (current) await closeDatabase()
 
   if (config.kind === 'postgres') {
-    if (config.migrateUrl) {
-      // migrations com o dono do schema; o app usa a conexão com menos privilégio
-      const owner = new Pool({ connectionString: config.migrateUrl, max: 1 })
-      try {
-        await migratePg(drizzlePg(owner, { schema }), { migrationsFolder: MIGRATIONS })
-      } finally {
-        await owner.end()
-      }
-    }
-    const pool = new Pool({ connectionString: config.url, max: 10 })
+    const migrate = config.migrate !== false
+    // migrations com o dono do schema; o app usa a conexão com menos privilégio
+    if (migrate && config.migrateUrl) await migratePostgres(config.migrateUrl)
+    const pool = new Pool({ connectionString: config.url, max: config.poolMax ?? 10 })
     const database = drizzlePg(pool, { schema })
     try {
-      if (!config.migrateUrl) await migratePg(database, { migrationsFolder: MIGRATIONS })
+      if (migrate && !config.migrateUrl) await migratePg(database, { migrationsFolder: MIGRATIONS })
     } catch (err) {
       await pool.end()
       throw err

@@ -11,8 +11,9 @@ export function defaultServerUrl(raw: string | undefined): string {
   try {
     const url = new URL(value)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return LOCAL_SERVER
-    // só a origem: caminho, barra final, busca e âncora não fazem parte do endereço do servidor
-    return url.origin
+    // origem + caminho (na Vercel o servidor fica em `https://<domínio>/api`); barra final, busca e âncora saem
+    const path = url.pathname.replace(/\/+$/, '')
+    return url.origin + path
   } catch {
     return LOCAL_SERVER
   }

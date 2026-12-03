@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
     "db:import-json": "tsx server/scripts/import-json.ts",
+    "db:migrate": "tsx server/scripts/migrate.ts",
     "db:restore": "tsx server/scripts/restore-pglite.ts"
   },
   "dependencies": {
@@ -35,6 +36,7 @@
     "@electric-sql/pglite": "^0.5.16",
     "@livekit/rtc-node": "^1.2.2",
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
+    "@socket.io/redis-adapter": "^8.3.0",
     "@tailwindcss/vite": "^4.1.11",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
@@ -43,6 +45,7 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
+    "@vercel/blob": "^2.9.0",
     "@vitejs/plugin-react": "^4.6.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -61,6 +64,7 @@
     "radix-ui": "^1.4.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "redis": "^6.4.0",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "tailwind-merge": "^3.3.1",

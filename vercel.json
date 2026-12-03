@@ -1,9 +1,28 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
-  "buildCommand": "npx electron-vite build",
-  "outputDirectory": "out/renderer",
+  "services": {
+    "web": {
+      "root": ".",
+      "framework": null,
+      "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
+      "buildCommand": "npx electron-vite build",
+      "outputDirectory": "out/renderer"
+    },
+    "server": {
+      "root": ".",
+      "entrypoint": "server/vercel.ts",
+      "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
+      "buildCommand": "npm run db:migrate",
+      "functions": {
+        "server/vercel.ts": { "maxDuration": 800 }
+      }
+    }
+  },
+  "rewrites": [
+    { "source": "/api", "destination": { "service": "server" } },
+    { "source": "/api/(.*)", "destination": { "service": "server" } },
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ],
   "headers": [
     {
       "source": "/assets/(.*)",

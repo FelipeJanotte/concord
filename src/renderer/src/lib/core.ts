@@ -32,6 +32,16 @@ export function notify(text: string, kind: 'error' | 'info' = 'error'): void {
 
 export const baseUrl = (url: string): string => url.trim().replace(/\/+$/, '')
 
+/**
+ * Para onde o Socket.IO conecta. O endereço do servidor pode ter caminho (na Vercel é `https://<domínio>/api`), e o
+ * socket.io-client lê o caminho da URL como namespace; então o caminho vai para a opção `path`.
+ */
+export function socketTarget(url: string): { origin: string; path: string } {
+  const parsed = new URL(baseUrl(url))
+  const prefix = parsed.pathname.replace(/\/+$/, '')
+  return { origin: parsed.origin, path: `${prefix}/socket.io` }
+}
+
 export const SERVER_KEY = 'concord:server'
 export const TOKEN_KEY = 'concord:token'
 

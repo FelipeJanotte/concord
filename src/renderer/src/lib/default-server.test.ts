@@ -8,10 +8,10 @@ describe('defaultServerUrl', () => {
     expect(defaultServerUrl('   ')).toBe('http://localhost:3001')
   })
 
-  it('endereço http(s) vira só a origem (sem barra final nem caminho)', () => {
+  it('endereço http(s) fica com origem e caminho, sem barra final, busca nem âncora', () => {
     expect(defaultServerUrl('https://concord.exemplo.com')).toBe('https://concord.exemplo.com')
     expect(defaultServerUrl(' https://concord.exemplo.com/ ')).toBe('https://concord.exemplo.com')
-    expect(defaultServerUrl('https://concord.exemplo.com/app?x=1#y')).toBe('https://concord.exemplo.com')
+    expect(defaultServerUrl('https://concord.exemplo.com/api/?x=1#y')).toBe('https://concord.exemplo.com/api')
     expect(defaultServerUrl('http://192.168.0.10:3001')).toBe('http://192.168.0.10:3001')
   })
 
