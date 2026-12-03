@@ -18,6 +18,12 @@
       }
     }
   },
+  "schedules": {
+    "sweep": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/internal/sweep"
+    }
+  },
   "rewrites": [
     { "source": "/api", "destination": { "service": "server" } },
     { "source": "/api/(.*)", "destination": { "service": "server" } },

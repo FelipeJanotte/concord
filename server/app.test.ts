@@ -1,6 +1,6 @@
 // Prefixo do servidor quando ele divide o domínio com o site (Vercel: /api).
 import { describe, expect, it } from 'vitest'
-import { normalizeBasePath, stripBasePath } from './app'
+import { isScheduledCall, normalizeBasePath, stripBasePath } from './app'
 
 describe('normalizeBasePath', () => {
   it('vazio ou barra = sem prefixo; sempre com barra no começo e sem no fim', () => {
@@ -8,6 +8,16 @@ describe('normalizeBasePath', () => {
     expect(normalizeBasePath(' / ')).toBe('')
     expect(normalizeBasePath('/api/')).toBe('/api')
     expect(normalizeBasePath('api')).toBe('/api')
+  })
+})
+
+describe('isScheduledCall', () => {
+  it('só passa com o Bearer do CRON_SECRET; sem segredo configurado, ninguém passa', () => {
+    expect(isScheduledCall('Bearer segredo-longo', 'segredo-longo')).toBe(true)
+    expect(isScheduledCall('Bearer outro', 'segredo-longo')).toBe(false)
+    expect(isScheduledCall(undefined, 'segredo-longo')).toBe(false)
+    expect(isScheduledCall('Bearer ', '')).toBe(false)
+    expect(isScheduledCall('Bearer undefined', undefined)).toBe(false)
   })
 })
 

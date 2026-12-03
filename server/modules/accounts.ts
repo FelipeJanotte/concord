@@ -5,7 +5,7 @@
 import { pipeline } from 'node:stream/promises'
 import type { AuthConfig, ProfileChange } from '../../src/shared/types'
 import { avatarStorage, findAccount, GOOGLE_CLIENT_ID, googleLogin, login, register, revokeSession, updateProfile } from '../auth'
-import { guard, users, type ServerModule } from '../context'
+import { guard, scheduledSweeps, users, type ServerModule } from '../context'
 import { CUSTOM_STATUS_SWEEP_INTERVAL_MS, SESSION_SWEEP_INTERVAL_MS } from '../config'
 import { clientIp, readJson, sendJson } from '../http'
 import { limiters, pruneAllLimiters, retryText } from '../middleware/rate-limit'
@@ -19,6 +19,11 @@ async function clearExpiredStatuses(): Promise<void> {
     u.customStatus = null
     users.set(socketId, u) // propaga para as outras instâncias
   }
+}
+
+async function deleteExpiredSessionsAndLog(): Promise<void> {
+  const n = await deleteExpiredSessions()
+  if (n) console.log(`[sessões] ${n} sessão(ões) vencida(s) apagada(s)`)
 }
 
 export const accountsModule: ServerModule = {
@@ -104,16 +109,18 @@ export const accountsModule: ServerModule = {
   },
 
   init() {
-    // Sessões vencidas e baldes de limite cheios são limpos de tempos em tempos.
-    const cleanup = (): void => {
-      pruneAllLimiters()
-      deleteExpiredSessions().then(
-        (n) => n && console.log(`[sessões] ${n} sessão(ões) vencida(s) apagada(s)`),
-        (err) => console.error('[sessões] limpeza falhou:', err)
-      )
-    }
-    cleanup()
-    setInterval(cleanup, SESSION_SWEEP_INTERVAL_MS).unref()
+    // Baldes de limite ficam na memória de cada instância: cada uma limpa os seus.
+    setInterval(pruneAllLimiters, SESSION_SWEEP_INTERVAL_MS).unref()
+    if (scheduledSweeps()) return
+    // Sessões vencidas e status com prazo são limpos de tempos em tempos (na Vercel, pelo agendamento).
+    const cleanup = (): Promise<void> => guard('sessions:sweep', deleteExpiredSessionsAndLog)
+    void cleanup()
+    setInterval(() => void cleanup(), SESSION_SWEEP_INTERVAL_MS).unref()
     setInterval(() => void guard('custom-status:sweep', clearExpiredStatuses), CUSTOM_STATUS_SWEEP_INTERVAL_MS).unref()
+  },
+
+  async sweep() {
+    await deleteExpiredSessionsAndLog()
+    await clearExpiredStatuses()
   }
 }

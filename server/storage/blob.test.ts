@@ -8,12 +8,14 @@ import { fileStorage, usesBlob } from './index'
 
 function memoryBlob(): BlobApi & { files: Map<string, Buffer> } {
   const files = new Map<string, Buffer>()
+  const savedAt = new Map<string, Date>()
   const api = {
     files,
     async put(pathname: string, body: unknown) {
       const chunks: Buffer[] = []
       for await (const chunk of body as Readable) chunks.push(Buffer.from(chunk as Buffer))
       files.set(pathname, Buffer.concat(chunks))
+      savedAt.set(pathname, new Date())
       return { pathname }
     },
     async get(pathname: string) {
@@ -29,7 +31,8 @@ function memoryBlob(): BlobApi & { files: Map<string, Buffer> } {
       // páginas de 1 para exercitar o cursor
       const start = options?.cursor ? Number(options.cursor) : 0
       const hasMore = start + 1 < all.length
-      return { blobs: all.slice(start, start + 1).map((pathname) => ({ pathname })), hasMore, cursor: hasMore ? String(start + 1) : undefined }
+      const blobs = all.slice(start, start + 1).map((pathname) => ({ pathname, uploadedAt: savedAt.get(pathname) ?? new Date() }))
+      return { blobs, hasMore, cursor: hasMore ? String(start + 1) : undefined }
     }
   }
   return api as unknown as BlobApi & { files: Map<string, Buffer> }
@@ -62,6 +65,15 @@ describe('blobStorage', () => {
     await sounds.save(randomUUID(), Readable.from(['z']))
     api.files.set('uploads/lixo', Buffer.from('?'))
     expect((await uploads.list()).sort()).toEqual([a, b].sort())
+  })
+
+  it('listSavedBefore: só os gravados antes do corte (folga das limpezas de órfãos)', async () => {
+    const api = memoryBlob()
+    const uploads = blobStorage('uploads', api)
+    const id = randomUUID()
+    await uploads.save(id, Readable.from(['x']))
+    expect(await uploads.listSavedBefore(Date.now() - 60_000)).toEqual([])
+    expect(await uploads.listSavedBefore(Date.now() + 60_000)).toEqual([id])
   })
 
   it('id que não é uuid: não abre e não grava', async () => {

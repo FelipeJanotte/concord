@@ -1,6 +1,6 @@
 // Anexos de ponta a ponta: POST /uploads → message:send com attachmentIds → GET /files.
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Attachment, Channel } from '../../src/shared/types'
@@ -305,6 +305,9 @@ describe('limpeza', () => {
       prepare: (dataDir) => {
         mkdirSync(join(dataDir, 'uploads'), { recursive: true })
         writeFileSync(join(dataDir, 'uploads', orphan), 'perdido')
+        // velho: arquivo mais novo que ORPHAN_GRACE_MS pode ser um envio no meio e não é apagado
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+        utimesSync(join(dataDir, 'uploads', orphan), hourAgo, hourAgo)
       }
     })
   })

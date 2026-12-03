@@ -8,6 +8,7 @@
  * `basePath` (ex.: `/api` na Vercel, onde o servidor divide o domínio com o site) é tirado do caminho antes das
  * rotas dos módulos, e o Socket.IO atende em `<basePath>/socket.io`.
  */
+import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { Server } from 'socket.io'
 import { accountFromToken } from './auth'
@@ -95,6 +96,35 @@ export function stripBasePath(path: string, basePath: string): string | null {
   return path.startsWith(`${basePath}/`) ? path.slice(basePath.length) : null
 }
 
+/** Rota que o agendamento `sweep` da Vercel chama (`vercel.json`); fora da Vercel os módulos usam `setInterval`. */
+export const SWEEP_PATH = '/internal/sweep'
+
+/** O pedido traz o `CRON_SECRET` (a Vercel manda `Authorization: Bearer <CRON_SECRET>`)? Sem segredo, ninguém passa. */
+export function isScheduledCall(authorization: string | undefined, secret: string | undefined): boolean {
+  const expected = secret?.trim()
+  if (!expected || !authorization) return false
+  const given = Buffer.from(authorization)
+  const wanted = Buffer.from(`Bearer ${expected}`)
+  return given.length === wanted.length && timingSafeEqual(given, wanted)
+}
+
+/** Roda a limpeza de cada módulo; uma que falhar não impede as outras. */
+async function handleSweep(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (req.method !== 'POST' && req.method !== 'GET') return sendJson(res, 405, { error: 'método não permitido' })
+  if (!isScheduledCall(req.headers.authorization, process.env.CRON_SECRET)) return sendJson(res, 404, { error: 'não encontrado' })
+  const failed: string[] = []
+  for (const [i, mod] of modules.entries()) {
+    if (!mod.sweep) continue
+    try {
+      await mod.sweep()
+    } catch (err) {
+      console.error('[sweep]', err)
+      failed.push(String(i))
+    }
+  }
+  sendJson(res, failed.length ? 500 : 200, { ok: failed.length === 0 })
+}
+
 export function createConcordApp(options: { basePath?: string } = {}): ConcordApp {
   const basePath = normalizeBasePath(options.basePath)
   let started: Promise<void> | null = null
@@ -134,6 +164,7 @@ export function createConcordApp(options: { basePath?: string } = {}): ConcordAp
     if (path === null) return sendJson(res, 404, { error: 'não encontrado' })
 
     await start()
+    if (path === SWEEP_PATH) return handleSweep(req, res)
     for (const mod of modules) {
       if (mod.http && (await mod.http(req, res, path))) return
     }

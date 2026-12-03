@@ -43,23 +43,38 @@ Rotas: `/api` e `/api/*` vão para `server`; o resto para `web`. No app, o ender
 | Banco | Neon (Marketplace): `DATABASE_URL` (pooler) nas instâncias, pool de 5; `DATABASE_URL_UNPOOLED` nas migrations | Postgres do compose ou PGlite |
 | Migrations | `server/scripts/migrate.ts` no build, só com `VERCEL_ENV=production` (os previews usam o mesmo banco) | ao abrir o banco |
 | Arquivos | Vercel Blob privado (`BLOB_STORE_ID` + OIDC da função): `uploads/`, `sounds/`, `avatars/`, `embeds/` (`server/storage/blob.ts`) | disco em `DATA_DIR` |
-| Estado entre instâncias | Upstash Redis (`REDIS_URL`) — **a fazer** | memória do processo |
+| Estado entre instâncias | Upstash Redis (`REDIS_URL`): adaptador do Socket.IO + `SharedMap`/`SharedSet` (`server/cluster.ts`) | memória do processo |
+| Limpezas periódicas | agendamento `sweep` do `vercel.json` (a cada 15 min) → `POST /api/internal/sweep` com `CRON_SECRET` → `sweep()` de cada módulo | `setInterval` em cada módulo |
 | Voz | LiveKit Cloud (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` nas variáveis do projeto) | LiveKit do compose |
 
 - **Rodar local como na Vercel:** `API_BASE_PATH=/api npm run server` e use `http://localhost:3001/api` no login.
 - **Variável nova no servidor:** na Vercel vai em Settings → Environment Variables do projeto (produção e preview).
+- **Variáveis só da Vercel:** `CRON_SECRET` (o agendamento manda no `Authorization`; sem ela a rota de limpeza
+  responde 404), `FILES_SIGNING_SECRET` (obrigatória: sem ela cada instância sorteia um segredo e os links de anexo
+  de uma não valem na outra) e as do LiveKit Cloud.
+
+### Várias instâncias (`server/cluster.ts`)
+
+- **Emitir:** para uma conexão, `io.to(socketId)`; para todas as de uma conta, `io.to(accountRoom(accountId))` (cada
+  socket entra na sala `account:<id>` ao conectar); para os que veem um canal, `emitToViewers`. **Nunca**
+  `io.sockets.sockets`: só tem as conexões desta instância. A lista de todas é o `users` (`server/context.ts`).
+- **Estado novo em memória** que outra instância precisa ler: `SharedMap`/`SharedSet` com nome único. `scope:
+  'connection'` quando a chave é o `socket.id` (some com a instância), `global` no resto. Valores JSON; objeto
+  alterado precisa de `set` de novo. Prazo (timer): grave o instante no mapa, arme o timer local em
+  `onRemoteChange` e use `once(chave)` no fim (exemplos: `timeouts.ts`, `calls.ts`).
+- **Cache do banco** (cargos, conversas): quem muda avisa com `broadcast`, as outras recarregam (`access.ts`).
+- **Ficam por instância** (aceito): limites de requisição (`rate-limit.ts`, falhas de login em `auth.ts`), fila do
+  jogo pokémon, caches de prévia de link e da PokéAPI, o player do bot de música.
+- **Limpeza de instância morta:** chave `concord:instance:<id>` renovada a cada 10 s (vale 35 s); a cada 15 s quem
+  está viva tira as conexões das mortas e uma avisa os apps (`user:left`, `voice:state`).
+- **Órfãos:** as limpezas de arquivos sem registro só olham arquivos com mais de 10 min (`ORPHAN_GRACE_MS`,
+  `listSavedBefore`): com várias instâncias pode haver um envio no meio.
+- **Queda do WebSocket** (`maxDuration`): o app reconecta e volta sozinho para a sala de voz (`docs/areas/voice.md`).
 
 ### Etapas que faltam
 
-1. **Estado no Redis:** adaptador `@socket.io/redis-adapter` e os mapas em memória (`context.ts` `users`,
-   `presence.ts`, `voice.ts`, `calls.ts`, `timeouts.ts`, `sounds.ts`, cache de `access.ts`, limites de
-   `auth.ts`/`rate-limit.ts`) compartilhados; os laços em `io.sockets.sockets` (14 lugares) rodando em toda instância.
-   Até lá, o servidor na Vercel só é correto com uma instância ativa.
-2. **Voz sobrevive à reconexão:** o app sai da sala quando o socket cai (`client.ts`, `disconnect`); na Vercel isso
-   acontece a cada `maxDuration`.
-3. **Limpezas periódicas** (`setInterval` de sessões, status, anexos e prévias) em Vercel Schedules.
-4. **Anexos acima de 4,5 MB:** envio direto do app para o Blob (a função recusa corpos maiores).
-5. **Bot de música** num Daemon (ffmpeg + yt-dlp), fora da função.
+1. **Anexos acima de 4,5 MB:** envio direto do app para o Blob (a função recusa corpos maiores).
+2. **Bot de música** num Daemon (ffmpeg + yt-dlp), fora da função. Na função o `/play` falha por falta do yt-dlp.
 
 ### Não funciona no navegador
 
@@ -71,7 +86,7 @@ atualização automática e áudio do Windows ao compartilhar a tela. O navegado
 `server/deploy.test.ts`: serviços do compose, toda variável do compose no `.env` de exemplo, obrigatórias com
 mensagem, portas publicadas, `TRUST_PROXY` e usuários do banco, versão do LiveKit igual à de dev, o servidor aceita
 os endereços do LiveKit do compose (`readLiveKitConfig`), portas e TURN do `livekit.yaml`, rotas do Caddy, o que a
-imagem copia e ignora, script do `concord_app` e o `vercel.json` (serviços, rotas, entrada e migrations no build). `server/app.test.ts`: prefixo `/api`. `server/storage/blob.test.ts`: storage no Blob com o SDK em memória. `src/renderer/src/lib/default-server.test.ts` e `socket-target.test.ts`: endereço com caminho. Não sobe Docker: subir de verdade é o passo a passo do
+imagem copia e ignora, script do `concord_app` e o `vercel.json` (serviços, rotas, entrada e migrations no build). `server/app.test.ts`: prefixo `/api` e `CRON_SECRET`. `server/cluster.test.ts`: mapas compartilhados sem Redis. `server/storage/blob.test.ts`: storage no Blob com o SDK em memória. `src/renderer/src/lib/default-server.test.ts` e `socket-target.test.ts`: endereço com caminho. Não sobe Docker: subir de verdade é o passo a passo do
 `deploy/README.md` numa VPS.
 
 ## Problemas conhecidos / depuração

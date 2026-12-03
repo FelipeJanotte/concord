@@ -26,6 +26,17 @@ export interface ServerModule {
   socket?: (io: AppServer, socket: AppSocket) => void
   /** Roda uma vez no boot, com o banco já aberto (ex.: tarefas periódicas). */
   init?: (io: AppServer) => void | Promise<void>
+  /**
+   * Limpeza periódica (sessões vencidas, arquivos soltos...). Fora da Vercel o próprio módulo chama com
+   * `setInterval`; na Vercel (`scheduledSweeps()`) quem chama é o agendamento `sweep` do `vercel.json`, uma vez por
+   * execução, numa instância só (`POST /internal/sweep` em `server/app.ts`).
+   */
+  sweep?: () => Promise<void>
+}
+
+/** As limpezas periódicas vêm do agendamento da Vercel (e não de `setInterval`)? */
+export function scheduledSweeps(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!env.VERCEL
 }
 
 /**

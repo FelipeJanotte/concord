@@ -21,7 +21,15 @@ export interface FileStorage {
   remove(id: string): Promise<void>
   /** Todos os ids guardados (para achar arquivos sem registro no banco). */
   list(): Promise<string[]>
+  /**
+   * Ids gravados antes de `cutoff` (ms). As limpezas de órfãos usam isto com uma folga: com várias instâncias, um
+   * arquivo recém-gravado pode ainda não ter registro no banco (o envio está no meio, em outra instância).
+   */
+  listSavedBefore(cutoff: number): Promise<string[]>
 }
+
+/** Folga das limpezas de órfãos: arquivo mais novo que isto nunca é tratado como órfão. */
+export const ORPHAN_GRACE_MS = 10 * 60 * 1000
 
 export function diskStorage(dir: string): FileStorage {
   const path = (id: string): string => {
@@ -64,6 +72,15 @@ export function diskStorage(dir: string): FileStorage {
       } catch {
         return []
       }
+    },
+
+    async listSavedBefore(cutoff) {
+      const old: string[] = []
+      for (const id of await this.list()) {
+        const info = await stat(path(id)).catch(() => null)
+        if (info && info.mtimeMs < cutoff) old.push(id)
+      }
+      return old
     }
   }
 }

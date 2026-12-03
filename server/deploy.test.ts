@@ -120,6 +120,13 @@ describe('vercel.json (site + servidor na Vercel)', () => {
     expect(server.functions?.['server/vercel.ts']?.maxDuration).toBeGreaterThanOrEqual(300)
   })
 
+  it('limpezas pelo agendamento: rota do servidor, no máximo a cada 15 min (limite do Hobby)', () => {
+    const sweep = (vercel as unknown as { schedules: Record<string, { schedule: string; path: string }> }).schedules.sweep
+    expect(sweep.path).toBe('/api/internal/sweep')
+    expect(sweep.schedule).toBe('*/15 * * * *')
+    expect(read('server/app.ts')).toContain("SWEEP_PATH = '/internal/sweep'")
+  })
+
   it('/api vai para o servidor e o resto para o site, nessa ordem', () => {
     const order = vercel.rewrites.map((r) => [r.source, r.destination.service])
     expect(order).toEqual([

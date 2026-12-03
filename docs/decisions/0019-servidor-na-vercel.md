@@ -30,7 +30,9 @@ Socket.IO); a voz vai para o LiveKit Cloud. O Docker continua funcionando igual 
   só no deploy de produção (os previews usam o mesmo banco).
 - Envio de anexo passa pela função: na Vercel o corpo da requisição tem limite de 4,5 MB (o app permite 25 MB) até
   o envio ir direto do app para o Blob.
-- Todo estado em memória e todo laço em `io.sockets.sockets` precisa funcionar com várias instâncias; até isso
-  terminar, o servidor na Vercel só é correto com uma instância ativa.
-- O app precisa continuar na sala de voz quando o socket reconecta (hoje a queda tira da voz).
+- Estado em memória vira `SharedMap`/`SharedSet` (`server/cluster.ts`), replicado por Redis com consistência
+  eventual; emissões vão por sala (`account:<id>`, `socket.id`) em vez de `io.sockets.sockets`. Sem `REDIS_URL` tudo
+  segue como um processo só, então Docker e testes não mudam.
+- A queda do WebSocket a cada `maxDuration` vira um corte de um ou dois segundos na voz: o app volta sozinho.
+- Limpezas periódicas saem do `setInterval` para um agendamento da Vercel com `CRON_SECRET`.
 - O bot de música (ffmpeg + yt-dlp, áudio por horas) não roda numa função; fica para um Daemon.

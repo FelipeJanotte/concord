@@ -11,6 +11,7 @@ Gerenciador de pacotes: **npm** (não use pnpm/yarn; o projeto foi revertido do 
 |---|---|
 | `server/app.ts` | Monta o servidor sem abrir porta: HTTP + Socket.IO, middleware que exige token de sessão, prefixo opcional (`API_BASE_PATH`) e a **lista de módulos**. Sem lógica de domínio. |
 | `server/index.ts`, `server/vercel.ts` | Entradas: `index.ts` abre a porta (dev, Docker); `vercel.ts` exporta o `http.Server` para a função da Vercel, com prefixo `/api` (`docs/areas/deploy.md`). |
+| `server/cluster.ts` | Várias instâncias (Vercel): adaptador Redis do Socket.IO, `SharedMap`/`SharedSet` (estado replicado), `once`, `broadcast` e limpeza de instância morta. Sem `REDIS_URL`, desligado. Regras em `docs/areas/deploy.md`. |
 | `server/scripts/migrate.ts` | `npm run db:migrate`: aplica as migrations e sai (build do serviço do servidor na Vercel, só em produção). |
 | `server/modules/` | Um arquivo por domínio (`accounts`, `channels`, `messages`, `voice`, `presence`), cada um exporta um `ServerModule` (`http?` e `socket?`). |
 | `server/livekit.ts` | Configuração do LiveKit (`LIVEKIT_*`), token de acesso por sala (`createVoiceCredentials`) e remoção da sala (`kickFromRoom`, `closeRoom`). |
@@ -174,11 +175,11 @@ Critério forte deixa quem executa fechar o laço sozinho; "faz funcionar" obrig
 
 ## Regras do projeto
 
-Regras deste projeto (R1–R14); os princípios acima (P0–P8) valem por cima delas.
+Regras deste projeto (R1–R15); os princípios acima (P0–P8) valem por cima delas.
 
 1. **Todo evento novo começa em `src/shared/types/<dominio>.ts`.** Depois `server/modules/`, depois `lib/actions/`, depois UI.
 2. Componentes **leem** estado com `useApp(selector)` e **agem** chamando funções de `@/lib/client`. Não use o socket direto em componentes.
-3. **Arquivos de registro** (`shared/types/index.ts`, `server/index.ts`, `lib/client.ts`, `store/index.ts`) só recebem linhas de registro de um domínio novo, nunca lógica. Isso evita conflito entre os dois devs (ver `docs/ROADMAP.md`).
+3. **Arquivos de registro** (`shared/types/index.ts`, `server/app.ts`, `lib/client.ts`, `store/index.ts`) só recebem linhas de registro de um domínio novo, nunca lógica. Isso evita conflito entre os dois devs (ver `docs/ROADMAP.md`).
 4. Módulos do servidor **não importam `server/db/`**: leem e gravam pelo `server/repo/`. Mudou o schema → `npm run db:generate` (só depois do rebase na `main`) e nunca edite uma migration já mergeada.
 5. **Toda tarefa vem com testes automatizados** (vitest, `*.test.ts` ao lado do código). Uma tarefa só está completa quando `npm test` **e** `npm run typecheck` passam por completo. Testes de integração do servidor ficam em `server/tests/<dominio>.test.ts` e sobem o servidor de verdade (`server/tests/helpers.ts`); ações do app são testadas com o socket falso (`src/renderer/src/test/fake-socket.ts`); componentes com `// @vitest-environment jsdom` + Testing Library (veja `components/chat/chat.test.tsx`).
 6. Handlers async do servidor rodam dentro de `guard('evento', async () => { ... })` (erro não derruba o processo).
@@ -190,6 +191,7 @@ Regras deste projeto (R1–R14); os princípios acima (P0–P8) valem por cima d
 12. Textos da interface em **português do Brasil**.
 13. Aliases: `@/` → `src/renderer/src/`, `@shared/` → `src/shared/` (o servidor importa por caminho relativo `../src/shared/types`).
 14. **Toda tarefa, todo módulo novo e toda alteração vêm com a documentação correspondente** em `docs/areas/<area>.md`. Sem isso a tarefa **não está finalizada**, mesmo com testes e typecheck passando. Ver "Definição de pronto" abaixo.
+15. **O servidor roda em várias instâncias na Vercel** (ADR 0019): nada de `io.sockets.sockets` (use `io.to(socketId)`, `io.to(accountRoom(id))` ou `emitToViewers`), estado em memória que outra instância lê é `SharedMap`/`SharedSet` (`server/cluster.ts`), e nada de `setInterval` para limpeza (use o `sweep` do módulo). Regras em `docs/areas/deploy.md`, "Várias instâncias".
 
 ## Definição de pronto
 

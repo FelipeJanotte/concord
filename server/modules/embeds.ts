@@ -3,14 +3,14 @@ import { Readable } from 'node:stream'
 import type { MessageEmbedUpdate, OkResult } from '../../src/shared/types'
 import { allowed, emitToViewers } from '../access'
 import { EMBED_DIR, UPLOAD_SWEEP_INTERVAL_MS } from '../config'
-import { guard, type AppServer, type ServerModule } from '../context'
+import { guard, scheduledSweeps, type AppServer, type ServerModule } from '../context'
 import { webFetcher } from '../embeds/drivers'
 import { firstPreviewLink } from '../embeds/first-link'
 import { LinkPreviewer, type LinkPreview } from '../embeds/previewer'
 import { FILE_URL_TTL_MS, signEmbed, verifyFileQuery } from '../files-signing'
 import { limiters } from '../middleware/rate-limit'
 import { findEmbedState, messagesWithEmbedImage, setEmbed, toLinkEmbed, type StoredEmbed } from '../repo/messages'
-import { fileStorage } from '../storage'
+import { fileStorage, ORPHAN_GRACE_MS } from '../storage'
 
 export const embedStorage = fileStorage('embeds', EMBED_DIR)
 
@@ -75,8 +75,9 @@ async function serveImage(res: ServerResponse, messageId: string, query: URLSear
   file.stream.on('error', () => res.destroy())
 }
 
-export async function sweepEmbedImages(): Promise<number> {
-  const files = await embedStorage.list()
+/** Imagens de prévia sem mensagem, mais velhas que `ORPHAN_GRACE_MS` (a mensagem pode estar sendo gravada). */
+export async function sweepEmbedImages(now = Date.now()): Promise<number> {
+  const files = await embedStorage.listSavedBefore(now - ORPHAN_GRACE_MS)
   const kept = await messagesWithEmbedImage(files)
   const orphans = files.filter((id) => !kept.has(id))
   for (const id of orphans) await embedStorage.remove(id)
@@ -92,14 +93,15 @@ export const embedsModule: ServerModule = {
   },
 
   async init() {
-    const sweep = (): void => {
-      sweepEmbedImages().then(
-        (n) => n && console.log(`[embeds] ${n} imagem(ns) de prévia sem mensagem apagada(s)`),
-        (err) => console.error('[embeds] limpeza falhou:', err)
-      )
-    }
-    sweep()
-    setInterval(sweep, UPLOAD_SWEEP_INTERVAL_MS).unref()
+    if (scheduledSweeps()) return
+    const run = (): Promise<void> => guard('embeds:sweep', () => embedsModule.sweep!())
+    void run()
+    setInterval(() => void run(), UPLOAD_SWEEP_INTERVAL_MS).unref()
+  },
+
+  async sweep() {
+    const n = await sweepEmbedImages()
+    if (n) console.log(`[embeds] ${n} imagem(ns) de prévia sem mensagem apagada(s)`)
   },
 
   socket(io, socket) {

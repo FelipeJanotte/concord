@@ -29,6 +29,20 @@ export function blobStorage(folder: string, api: BlobApi = sdk): FileStorage {
     return `${folder}/${id}`
   }
 
+  async function listAll(): Promise<{ id: string; savedAt: number }[]> {
+    const files: { id: string; savedAt: number }[] = []
+    let cursor: string | undefined
+    do {
+      const page = await api.list({ prefix: `${folder}/`, cursor })
+      for (const blob of page.blobs) {
+        const id = blob.pathname.slice(folder.length + 1)
+        if (isUuid(id)) files.push({ id, savedAt: new Date(blob.uploadedAt).getTime() })
+      }
+      cursor = page.hasMore ? page.cursor : undefined
+    } while (cursor)
+    return files
+  }
+
   return {
     async save(id, data) {
       // Se `data` falhar no meio (ex.: passou do limite), o put rejeita e nada fica salvo.
@@ -48,17 +62,11 @@ export function blobStorage(folder: string, api: BlobApi = sdk): FileStorage {
     },
 
     async list() {
-      const ids: string[] = []
-      let cursor: string | undefined
-      do {
-        const page = await api.list({ prefix: `${folder}/`, cursor })
-        for (const blob of page.blobs) {
-          const id = blob.pathname.slice(folder.length + 1)
-          if (isUuid(id)) ids.push(id)
-        }
-        cursor = page.hasMore ? page.cursor : undefined
-      } while (cursor)
-      return ids
+      return (await listAll()).map((f) => f.id)
+    },
+
+    async listSavedBefore(cutoff) {
+      return (await listAll()).filter((f) => f.savedAt < cutoff).map((f) => f.id)
     }
   }
 }
