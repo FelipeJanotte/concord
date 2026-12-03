@@ -25,43 +25,61 @@ uma VPS com Docker e um domínio bastam para o grupo usar de qualquer lugar.
 - Ao subir a versão do LiveKit, troque nos dois compose (o teste confere que são iguais).
 - O app aponta para `https://CONCORD_DOMAIN`; o servidor entrega ao app o `wss://LIVEKIT_DOMAIN` no `voice:join`.
 
-## Versão web na Vercel (opcional)
+## Servidor na Vercel (em migração, ADR 0019)
 
-O renderer também roda num navegador comum, então dá para publicar **só a tela do app** como site estático (a
-Vercel não hospeda o servidor: ela não mantém WebSocket aberto nem abre as portas de mídia do LiveKit). O servidor
-continua na VPS acima; o site só fala com ele.
+O projeto `concord` da Vercel tem dois serviços no `vercel.json` (Vercel Services, beta):
 
-| Peça | Papel |
+| Serviço | O que é |
 |---|---|
-| `vercel.json` | `installCommand`: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci` (o site não precisa do binário do Electron); `buildCommand`: `npx electron-vite build`; `outputDirectory`: `out/renderer`; cache longo em `/assets/*` (nomes com hash). |
-| `src/renderer/src/lib/default-server.ts` | `defaultServerUrl(VITE_DEFAULT_SERVER)`: o endereço padrão da tela de login vem do build (só a origem http(s); inválido ou vazio = `http://localhost:3001`). Vale também para o instalador (`npm run dist` com a variável). Tipo em `src/renderer/src/env.d.ts`. |
+| `web` | O renderer como site estático: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci`, `npx electron-vite build`, saída `out/renderer`, cache longo em `/assets/*`. |
+| `server` | O servidor como Function: entrada `server/vercel.ts` (exporta o `http.Server` de `server/app.ts`, sem `listen`), prefixo `/api`, `maxDuration` 800 s (o WebSocket cai nesse tempo e o app reconecta). O build roda `npm run db:migrate`. |
 
-- **Na Vercel:** importar o repositório; o `vercel.json` já define install/build/saída. Variável de ambiente:
-  `VITE_DEFAULT_SERVER=https://CONCORD_DOMAIN` (opcional; sem ela cada pessoa usa "alterar" na tela de login).
-- **O servidor precisa de HTTPS:** a página abre em `https://`, e o navegador bloqueia chamar um servidor `http://`
-  (conteúdo misto). Com o compose deste doc isso já vem do Caddy (`https://` e `wss://`).
-- **CORS:** o servidor aceita qualquer origem (`cors: { origin: '*' }` no Socket.IO e os cabeçalhos das rotas HTTP);
-  o login é por token, sem cookie.
-- **Não funciona no navegador** (precisa da ponte do Electron): login com Google, pressione para falar, overlay,
-  notificações nativas e selo no ícone, atualização automática e áudio do Windows ao compartilhar a tela. Texto, voz,
-  câmera, tela (com o seletor do navegador), anexos, sons e ferramentas funcionam. O navegador pede permissão de
-  microfone e câmera.
-- **Conferir sem a Vercel:** `VITE_DEFAULT_SERVER=https://exemplo npx electron-vite build` e servir `out/renderer`
-  com qualquer servidor estático; a tela de login mostra o endereço do build.
+Rotas: `/api` e `/api/*` vão para `server`; o resto para `web`. No app, o endereço do servidor é
+`https://<domínio>/api`; `socketTarget()` (`lib/core.ts`) separa a origem e põe o caminho no `path` do Socket.IO
+(`/api/socket.io`), porque o socket.io-client leria o caminho como namespace. `VITE_DEFAULT_SERVER` aceita caminho.
+
+| Peça | Na Vercel | Fora dela (dev, Docker) |
+|---|---|---|
+| Banco | Neon (Marketplace): `DATABASE_URL` (pooler) nas instâncias, pool de 5; `DATABASE_URL_UNPOOLED` nas migrations | Postgres do compose ou PGlite |
+| Migrations | `server/scripts/migrate.ts` no build, só com `VERCEL_ENV=production` (os previews usam o mesmo banco) | ao abrir o banco |
+| Arquivos | Vercel Blob privado (`BLOB_STORE_ID` + OIDC da função): `uploads/`, `sounds/`, `avatars/`, `embeds/` (`server/storage/blob.ts`) | disco em `DATA_DIR` |
+| Estado entre instâncias | Upstash Redis (`REDIS_URL`) — **a fazer** | memória do processo |
+| Voz | LiveKit Cloud (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` nas variáveis do projeto) | LiveKit do compose |
+
+- **Rodar local como na Vercel:** `API_BASE_PATH=/api npm run server` e use `http://localhost:3001/api` no login.
+- **Variável nova no servidor:** na Vercel vai em Settings → Environment Variables do projeto (produção e preview).
+
+### Etapas que faltam
+
+1. **Estado no Redis:** adaptador `@socket.io/redis-adapter` e os mapas em memória (`context.ts` `users`,
+   `presence.ts`, `voice.ts`, `calls.ts`, `timeouts.ts`, `sounds.ts`, cache de `access.ts`, limites de
+   `auth.ts`/`rate-limit.ts`) compartilhados; os laços em `io.sockets.sockets` (14 lugares) rodando em toda instância.
+   Até lá, o servidor na Vercel só é correto com uma instância ativa.
+2. **Voz sobrevive à reconexão:** o app sai da sala quando o socket cai (`client.ts`, `disconnect`); na Vercel isso
+   acontece a cada `maxDuration`.
+3. **Limpezas periódicas** (`setInterval` de sessões, status, anexos e prévias) em Vercel Schedules.
+4. **Anexos acima de 4,5 MB:** envio direto do app para o Blob (a função recusa corpos maiores).
+5. **Bot de música** num Daemon (ffmpeg + yt-dlp), fora da função.
+
+### Não funciona no navegador
+
+Precisa da ponte do Electron: login com Google, pressione para falar, overlay, notificações nativas e selo no ícone,
+atualização automática e áudio do Windows ao compartilhar a tela. O navegador pede permissão de microfone e câmera.
 
 ## Testes
 
 `server/deploy.test.ts`: serviços do compose, toda variável do compose no `.env` de exemplo, obrigatórias com
 mensagem, portas publicadas, `TRUST_PROXY` e usuários do banco, versão do LiveKit igual à de dev, o servidor aceita
 os endereços do LiveKit do compose (`readLiveKitConfig`), portas e TURN do `livekit.yaml`, rotas do Caddy, o que a
-imagem copia e ignora, script do `concord_app` e o `vercel.json` (comandos e pasta de saída). `src/renderer/src/lib/default-server.test.ts`: o endereço padrão vindo do build. Não sobe Docker: subir de verdade é o passo a passo do
+imagem copia e ignora, script do `concord_app` e o `vercel.json` (serviços, rotas, entrada e migrations no build). `server/app.test.ts`: prefixo `/api`. `server/storage/blob.test.ts`: storage no Blob com o SDK em memória. `src/renderer/src/lib/default-server.test.ts` e `socket-target.test.ts`: endereço com caminho. Não sobe Docker: subir de verdade é o passo a passo do
 `deploy/README.md` numa VPS.
 
 ## Problemas conhecidos / depuração
 
 | Sintoma | Causa e solução |
 |---|---|
-| Site da Vercel abre, mas não conecta ("Não foi possível conectar") | Servidor em `http://` (o navegador bloqueia conteúdo misto vindo de `https://`) ou `VITE_DEFAULT_SERVER` errado. O console do navegador mostra o motivo. |
+| Site da Vercel abre, mas não conecta ("Não foi possível conectar") | Endereço sem o `/api` no fim, servidor em `http://` (conteúdo misto) ou `VITE_DEFAULT_SERVER` errado. O console do navegador mostra o motivo. |
+| Deploy do `server` falha no build | `npm run db:migrate` sem acesso ao banco (`DATABASE_URL_UNPOOLED`) ou migration com erro: log do build. |
 | Certificado não sai | DNS não aponta para a máquina ou 80/443 fechadas (`logs caddy`). |
 | Voz conecta mas sem áudio | Portas de mídia fechadas (7881/tcp, 7882/udp, 3478/udp) ou o provedor bloqueia UDP (o TCP 7881 é o plano B). `logs livekit`. |
 | Servidor reinicia em loop | Falta variável (`logs server`) ou o Postgres ainda não ficou `healthy`. |
