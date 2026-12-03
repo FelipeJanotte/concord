@@ -10,9 +10,9 @@ import { LinkPreviewer, type LinkPreview } from '../embeds/previewer'
 import { FILE_URL_TTL_MS, signEmbed, verifyFileQuery } from '../files-signing'
 import { limiters } from '../middleware/rate-limit'
 import { findEmbedState, messagesWithEmbedImage, setEmbed, toLinkEmbed, type StoredEmbed } from '../repo/messages'
-import { diskStorage } from '../storage'
+import { fileStorage } from '../storage'
 
-export const embedStorage = diskStorage(EMBED_DIR)
+export const embedStorage = fileStorage('embeds', EMBED_DIR)
 
 let previewer: LinkPreviewer | null = null
 const linkPreviewer = (): LinkPreviewer => (previewer ??= new LinkPreviewer(webFetcher()))

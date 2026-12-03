@@ -5,8 +5,7 @@
  * Os dados ficam no repo (`server/repo/*`); aqui só ficam as regras.
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import {
   AVATAR_MAX_BYTES,
@@ -24,6 +23,7 @@ import {
 } from '../src/shared/types'
 import { activeCustomStatus, parseBio, parseCustomStatus } from '../src/shared/profile'
 import { AVATAR_DIR } from './config'
+import { fileStorage } from './storage'
 import {
   avatarUrl,
   findAccount,
@@ -190,15 +190,18 @@ const success = async (a: Account): Promise<AuthResult> => ({
 
 type AvatarPatch = Pick<Account, 'avatarType' | 'avatarVersion'>
 
+/** Fotos de perfil, uma por conta (`avatars/<id da conta>`, no disco ou no Blob). */
+export const avatarStorage = fileStorage('avatars', AVATAR_DIR)
+
 /** Grava o arquivo e devolve os campos que a conta precisa atualizar. */
-function writeAvatar(account: NewAccount, bytes: Buffer, type: string): AvatarPatch {
-  mkdirSync(AVATAR_DIR, { recursive: true })
-  writeFileSync(join(AVATAR_DIR, account.id), bytes)
+async function writeAvatar(account: NewAccount, bytes: Buffer, type: string): Promise<AvatarPatch> {
+  await avatarStorage.remove(account.id)
+  await avatarStorage.save(account.id, Readable.from([bytes]))
   return { avatarType: type, avatarVersion: account.avatarVersion + 1 }
 }
 
-function removeAvatar(account: Account): AvatarPatch {
-  rmSync(join(AVATAR_DIR, account.id), { force: true })
+async function removeAvatar(account: Account): Promise<AvatarPatch> {
+  await avatarStorage.remove(account.id)
   return { avatarType: null, avatarVersion: account.avatarVersion + 1 }
 }
 
@@ -290,7 +293,7 @@ async function downloadGooglePicture(account: NewAccount, url: string): Promise<
     const type = res.headers.get('content-type')?.split(';')[0] ?? ''
     if (!res.ok || !/^image\/(png|jpeg|webp|gif)$/.test(type)) return null
     const bytes = Buffer.from(await res.arrayBuffer())
-    if (bytes.length > 0 && bytes.length <= AVATAR_MAX_BYTES) return writeAvatar(account, bytes, type)
+    if (bytes.length > 0 && bytes.length <= AVATAR_MAX_BYTES) return await writeAvatar(account, bytes, type)
   } catch {
     // foto é opcional
   }
@@ -416,8 +419,8 @@ export async function updateProfile(account: Account, payload: Partial<ProfileUp
   if (customStatus?.ok) patch.customStatus = customStatus.status
   // Confirmar o id (mesmo mantendo o provisório) trava de vez.
   if (payload.tag !== undefined) patch.tagLocked = true
-  if (avatar) Object.assign(patch, writeAvatar(account, avatar.bytes, avatar.type))
-  else if (payload.avatar === null && account.avatarType) Object.assign(patch, removeAvatar(account))
+  if (avatar) Object.assign(patch, await writeAvatar(account, avatar.bytes, avatar.type))
+  else if (payload.avatar === null && account.avatarType) Object.assign(patch, await removeAvatar(account))
 
   let updated: Account | undefined
   try {

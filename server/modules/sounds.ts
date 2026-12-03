@@ -30,11 +30,11 @@ import { discardBody, sendJson } from '../http'
 import { limiters, retryText } from '../middleware/rate-limit'
 import { countSounds, deleteSound, findSound, insertSound, listSounds } from '../repo/sounds'
 import { DuplicateError } from '../repo/util'
-import { diskStorage } from '../storage'
+import { fileStorage } from '../storage'
 import { audioDurationMs, sniffAudio } from '../storage/audio'
 import { isServerMuted, voiceChannelOf, voiceSocketsIn } from './voice'
 
-export const soundStorage = diskStorage(SOUND_DIR)
+export const soundStorage = fileStorage('sounds', SOUND_DIR)
 
 /** conta → até quando o som que ela tocou ainda está tocando (ms) */
 const playingUntil = new Map<string, number>()

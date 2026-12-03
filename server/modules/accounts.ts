@@ -2,12 +2,11 @@
  * Contas: rotas HTTP de cadastro/login/fotos e o evento `account:update`.
  * As regras ficam em `server/auth.ts` (skill `concord-accounts`).
  */
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import type { AuthConfig, ProfileChange } from '../../src/shared/types'
-import { findAccount, GOOGLE_CLIENT_ID, googleLogin, login, register, revokeSession, updateProfile } from '../auth'
+import { avatarStorage, findAccount, GOOGLE_CLIENT_ID, googleLogin, login, register, revokeSession, updateProfile } from '../auth'
 import { guard, users, type ServerModule } from '../context'
-import { AVATAR_DIR, CUSTOM_STATUS_SWEEP_INTERVAL_MS, SESSION_SWEEP_INTERVAL_MS } from '../config'
+import { CUSTOM_STATUS_SWEEP_INTERVAL_MS, SESSION_SWEEP_INTERVAL_MS } from '../config'
 import { clientIp, readJson, sendJson } from '../http'
 import { limiters, pruneAllLimiters, retryText } from '../middleware/rate-limit'
 import { clearExpiredCustomStatuses } from '../repo/accounts'
@@ -29,17 +28,18 @@ export const accountsModule: ServerModule = {
 
     if (req.method === 'GET' && path.startsWith('/avatars/')) {
       const account = await findAccount(path.slice('/avatars/'.length))
-      const file = account ? join(AVATAR_DIR, account.id) : ''
-      if (!account?.avatarType || !existsSync(file)) {
+      const file = account?.avatarType ? await avatarStorage.open(account.id) : null
+      if (!account?.avatarType || !file) {
         res.writeHead(404).end()
         return true
       }
       res.writeHead(200, {
         'content-type': account.avatarType,
+        'content-length': file.size,
         'x-content-type-options': 'nosniff',
         'cache-control': 'public, max-age=31536000, immutable'
       })
-      res.end(readFileSync(file))
+      await pipeline(file.stream, res)
       return true
     }
 
